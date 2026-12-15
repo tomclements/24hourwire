@@ -73,6 +73,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'core.healthz.HealthzMiddleware',
     'core.canonical.CanonicalHostMiddleware',
+    'core.throttle.PerIPThrottleMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.middleware.gzip.GZipMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
@@ -86,6 +87,17 @@ MIDDLEWARE = [
     'core.middleware.ContentSecurityPolicyMiddleware',
     'news.middleware.AnalyticsMiddleware',
 ]
+
+def _int_env(name, default):
+    """Read an integer environment variable, falling back when invalid."""
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+# Per-IP, per-worker fixed-window limit for non-static requests; <=0 disables.
+THROTTLE_REQUESTS_PER_MINUTE = _int_env('THROTTLE_REQUESTS_PER_MINUTE', 30)
 
 ROOT_URLCONF = 'core.urls'
 
@@ -125,6 +137,11 @@ def _conn_max_age():
     return int(os.environ.get('DB_CONN_MAX_AGE', '60'))
 
 
+def _statement_timeout_ms():
+    """Return the optional PostgreSQL statement timeout in milliseconds."""
+    return _int_env('DB_STATEMENT_TIMEOUT_MS', 0)
+
+
 if DATABASE_URL:
     # Parse DATABASE_URL (format: postgresql://user:pass@host:port/dbname)
     # Optimized for Render.com managed PostgreSQL with SSL and connection pooling
@@ -151,6 +168,11 @@ if DATABASE_URL:
             },
         }
     }
+    statement_timeout_ms = _statement_timeout_ms()
+    if statement_timeout_ms > 0:
+        DATABASES['default']['OPTIONS']['options'] = (
+            f'-c statement_timeout={statement_timeout_ms}'
+        )
 else:
     DATABASES = {
         'default': {
@@ -179,13 +201,41 @@ CACHES = {
 }
 
 # View-specific cache timeouts (seconds)
-CACHE_TIMEOUT_HOME = 60       # Home page: 1 min (stories change frequently)
+CACHE_TIMEOUT_HOME = 180    # Home page: 3 min (reduce crawler-driven load)
 CACHE_TIMEOUT_TOPIC = 300   # Topic pages: 5 min
 CACHE_TIMEOUT_POLL = 60     # Poll detail: 1 min (votes change)
 CACHE_TIMEOUT_POLLS_LIST = 60  # Polls list: 1 min
 CACHE_TIMEOUT_ARCHIVE = 600  # Archive: 10 min (rarely changes)
 CACHE_TIMEOUT_SITEMAP = 3600 # Sitemap: 1 hour
 CACHE_TIMEOUT_ROBOTS = 86400 # robots.txt: 24 hours
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'simple': {
+            'format': '%(levelname)s %(asctime)s %(name)s %(message)s',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'stream': 'ext://sys.stdout',
+            'formatter': 'simple',
+        },
+    },
+    'root': {
+        'handlers': ['console'],
+        'level': os.environ.get('DJANGO_LOG_LEVEL', 'INFO'),
+    },
+    'loggers': {
+        'django.request': {
+            'handlers': ['console'],
+            'level': 'ERROR',
+            'propagate': False,
+        },
+    },
+}
 
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators

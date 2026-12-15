@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 import inspect
 from io import StringIO
 from unittest.mock import patch, MagicMock
-from django.test import TestCase, Client, RequestFactory
+from django.test import TestCase, Client, RequestFactory, override_settings
 from django.utils import timezone
 from django.urls import reverse
 from django.db import IntegrityError, transaction, DataError
@@ -2035,6 +2035,7 @@ class HomeRecommendationMixTests(TestCase):
         self.assertEqual(len(data['products']), 0)
 
 
+@override_settings(THROTTLE_REQUESTS_PER_MINUTE=0)  # this test makes 40 rapid requests from one IP
 class SeasonalProductTests(TestCase):
     """Tests for the single seasonal product list used across all tabs."""
 
