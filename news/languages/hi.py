@@ -358,6 +358,7 @@ UI_STRINGS = {
     'footer_terms': 'शर्तें',
     'footer_privacy': 'गोपनीयता',
     'footer_about': 'के बारे में',
+    'footer_how_briefs_work': 'ब्रीफ कैसे काम करते हैं',
     # Header translations
     'logo_tagline': 'विभिन्न दृष्टिकोणों से समाचार',
     'search_placeholder': 'समाचार खोजें...',

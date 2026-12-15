@@ -444,8 +444,7 @@ def about_view(request):
             bias_groups[bias] = []
         bias_groups[bias].append(source_name)
 
-    template = 'about_es.html' if language == 'es' else 'about.html'
-    return render(request, template, {
+    return render(request, 'about.html', {
         'language': language,
         'sources': lang_sources,
         'source_info': lang_source_info,
@@ -455,18 +454,17 @@ def about_view(request):
 
 @cache_page(3600)
 def terms_view(request):
-    language = _resolve_ui_language(request)
-    if language == 'es':
-        return render(request, 'terms_es.html')
     return render(request, 'terms.html')
 
 
 @cache_page(3600)
 def privacy_view(request):
-    language = _resolve_ui_language(request)
-    if language == 'es':
-        return render(request, 'privacy_es.html')
     return render(request, 'privacy.html')
+
+
+@cache_page(3600)
+def contact_view(request):
+    return render(request, 'contact.html')
 
 
 @cache_page(3600)
@@ -611,6 +609,7 @@ def sitemap(request):
         {'loc': 'https://24hourwire.news/', 'priority': '1.0', 'changefreq': 'hourly'},
         {'loc': 'https://24hourwire.news/feeds/', 'priority': '0.8', 'changefreq': 'daily'},
         {'loc': 'https://24hourwire.news/about/', 'priority': '0.5', 'changefreq': 'weekly'},
+        {'loc': 'https://24hourwire.news/contact/', 'priority': '0.4', 'changefreq': 'monthly'},
         {'loc': 'https://24hourwire.news/terms/', 'priority': '0.3', 'changefreq': 'monthly'},
         {'loc': 'https://24hourwire.news/privacy/', 'priority': '0.3', 'changefreq': 'monthly'},
     ]

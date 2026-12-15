@@ -618,6 +618,7 @@ UI_STRINGS = {
     'footer_terms': 'Terms',
     'footer_privacy': 'Privacy',
     'footer_about': 'About',
+    'footer_how_briefs_work': 'How briefs work',
     # Header translations
     'logo_tagline': 'News from all angles',
     'search_placeholder': 'Search news...',

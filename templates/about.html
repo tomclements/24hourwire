@@ -5,10 +5,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="{% static 'news/js/theme.js' %}"></script>
-    <title>About - 24HourWire | The Latest News from All Angles</title>
-    <meta name="description" content="Learn how 24HourWire aggregates news from multiple perspectives. Unbiased news aggregator showing current events from diverse sources.">
-    <meta property="og:title" content="About - 24HourWire | The Latest News from All Angles">
-    <meta property="og:description" content="Learn how 24HourWire aggregates news from multiple perspectives.">
+    <title>About 24HourWire</title>
+    <meta name="description" content="24HourWire shows how news outlets across the political spectrum cover the same story, with automated multi-source briefs, bias labels and direct links to the original reporting.">
+    <meta property="og:title" content="About 24HourWire">
+    <meta property="og:description" content="24HourWire shows how news outlets across the political spectrum cover the same story, with automated multi-source briefs, bias labels and direct links to the original reporting.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://24hourwire.news/about/">
     <link rel="canonical" href="https://24hourwire.news/about/">
@@ -19,7 +19,7 @@
         h1 { font-size: 1.8rem; }
         h2 { font-size: 1.4rem; margin: 30px 0 15px 0; padding-bottom: 8px; border-bottom: 1px solid #eee; }
         p { margin-bottom: 15px; }
-        ul { margin: 15px 0 15px 30px; }
+        ul, ol { margin: 15px 0 15px 30px; }
         li { margin-bottom: 8px; }
         .back-link { display: inline-block; margin-bottom: 20px; color: #0066cc; text-decoration: none; font-size: 0.9rem; }
         .back-link:hover { text-decoration: underline; }
@@ -90,9 +90,9 @@
         <a href="/" style="color: #0066cc; text-decoration: none;">Home</a>
         <button class="theme-toggle" data-action="theme-toggle" title="Toggle dark mode">🌙</button>
     </div>
-    
+
     <a href="/" class="back-link">← Back to news</a>
-    
+
     <header>
         <div style="display: flex; align-items: center; gap: 15px; margin-bottom: 10px;">
             <img src="{% static 'news/images/logo.jpg' %}" alt="24HourWire Logo" style="width: 50px; height: 50px; object-fit: contain;">
@@ -100,83 +100,48 @@
         </div>
         <p style="color: #666;">News from multiple perspectives</p>
     </header>
-    
-    <h2>What is 24HourWire?</h2>
-    <p>24HourWire aggregates news headlines from sources across the political spectrum, in multiple languages. We show you the same stories from different outlets so you can see how coverage varies based on source bias.</p>
-    
-    <p>We only keep stories from the last 24 hours to keep things fresh and relevant.</p>
-    
+
+    <h2>What 24HourWire is</h2>
+    <p>24HourWire is an independent news comparison site. Every 30 minutes we check public news feeds in 13 languages, group headlines that describe the same event, and show you who is covering it and how. The goal is simple: see the whole story, not just one outlet's version of it.</p>
+
+    <h2>How it works</h2>
+    <ol>
+        <li><strong>We collect headlines.</strong> Our system reads publicly available RSS feeds from news organizations across the political spectrum, from wire services to left- and right-leaning outlets. We store the headline, a short snippet when the feed provides one, the outlet name, the time and the link.</li>
+        <li><strong>We group coverage.</strong> Headlines about the same event are grouped automatically by comparing their key words and names. A story appears in "Most Covered" when at least two different outlets report it.</li>
+        <li><strong>We write a short brief.</strong> For English-language stories covered by three or more outlets, an AI model from OpenAI writes a brief using only the headlines and snippets from those outlets. The brief explains what is being reported, where the outlets' coverage differs, and what is still unclear. (See "How briefs work" below.)</li>
+        <li><strong>We send you to the source.</strong> Every brief lists each outlet's original headline and links directly to its article. We never republish full articles.</li>
+    </ol>
+
+    <h2 id="how-briefs-work">How briefs work</h2>
+    <ul>
+        <li>Briefs are written automatically, with no human editing, by an AI model from OpenAI. The model works only from the listed outlets' headlines and feed snippets. If OpenAI is unavailable, a Google Gemini model may be used instead, under the same rules.</li>
+        <li>Each brief is checked automatically before it is published. The checks confirm that it does not copy wording from the sources, that numbers and names in it appear in the source material, that claims are attributed to the outlets that reported them, and that it meets minimum length and quality standards. Briefs that fail the checks are not published; you will see the list of sources instead.</li>
+        <li>Briefs can still contain mistakes, especially in fast-moving stories where early reports conflict. Always check the original reporting before relying on a detail. If you spot an error, tell us at <a href="mailto:admin@24hourwire.news">admin@24hourwire.news</a> and we will correct or remove the brief.</li>
+        <li>Each brief shows when it was last updated and how many sources it is based on.</li>
+    </ul>
+
+    <h2>Bias labels</h2>
+    <p>Each outlet carries a bias label (Left, Left-Center, Center, Right-Center, Right) based on ratings published by Media Bias/Fact Check. Labels describe the outlet, not the individual article. They are there to help you compare, not to tell you what to think.</p>
+
+    <h2>Topics, recaps and the daily digest</h2>
+    <p>Topic pages (for example, European Politics) collect related coverage in one place. Each has a short automatically generated introduction and a daily recap of the main developments. The Daily Digest summarizes the day's most-covered stories each day. All of these follow the same automated checks as briefs and link back to the original reporting.</p>
+
     <h2>Languages</h2>
-    <p>24HourWire supports multiple languages. Use the language links in the header to switch between them. Each language has its own set of sources from that language's media landscape.</p>
-    
-    <h2>Understanding Bias Ratings</h2>
-    <p>Each source has a bias rating from <a href="https://mediabiasfactcheck.com/" target="_blank">Media Bias/Fact Check</a>:</p>
-    <ul>
-        {% for bias, sources_list in bias_groups.items %}
-        <li><strong>{{ bias }}</strong> - {{ sources_list|join:", " }}</li>
-        {% endfor %}
-    </ul>
-    
-    <h2>Understanding the Links</h2>
-    
-    <div class="highlight">
-        <p><strong>"Read full story ↗"</strong> - Takes you directly to the original article on the publisher's website.</p>
-    </div>
-    
-    <div class="highlight">
-        <p><strong>"Find coverage ↗"</strong> - Searches Bing News for related coverage of the same story. This helps you find how other outlets are reporting the same event. Click this to compare coverage across different sources.</p>
-    </div>
-    
-    <div class="highlight">
-        <p><strong>"Bias rating"</strong> - Links to the Media Bias/Fact Check page for that source, showing their detailed bias analysis.</p>
-    </div>
-    
-    <h2>The "Most Covered" Tab</h2>
-    <p>This tab shows stories that appear across 2 or more of your selected sources. The number shown (e.g., "3 sources") indicates how many outlets are covering that particular story.</p>
-    
-    <p>We group stories by comparing their headlines. Common words (like "the", "a", "in") are filtered out so matching is based on meaningful keywords. If 60% or more of the remaining words overlap, the stories are grouped together.</p>
-    
-    <h2>Source Categories</h2>
-    <p>Use the dropdown to filter by bias category:</p>
-    <ul>
-        <li><strong>Center sources (default)</strong> - Shows only wire services and neutral outlets</li>
-        <li><strong>All sources</strong> - Shows everything</li>
-        <li><strong>Center/Left-Center/Left/Right only</strong> - Filter to specific bias categories</li>
-        <li><strong>Clear all</strong> - Hides all sources (useful if you want to pick individual ones)</li>
-    </ul>
-    <p>Click the source count next to the dropdown to see exactly which sources are currently selected.</p>
-    
-    <h2>How We Stay Legal</h2>
-    <p>We respect copyright and fair use:</p>
-    <ul>
-        <li>We show only headlines and brief summaries (not full articles)</li>
-        <li>We link directly to the original publisher</li>
-        <li>We attribute each story to its source</li>
-        <li>We use non-personalized ads (no tracking cookies)</li>
-    </ul>
-    
-    <h2>Auto-Updates</h2>
-    <p>News is fetched automatically every 15 minutes from all sources. You don't need to refresh - just visit the site to see the latest headlines.</p>
-    
+    <p>24HourWire runs in English, Spanish, French, German, Portuguese, Italian, Arabic, Russian, Japanese, Chinese, Korean, Turkish and Hindi. Each language uses news sources from that language's own media landscape. Briefs, recaps and the daily digest are currently available in English; other languages show headlines and source comparisons.</p>
+
+    <h2>Who runs 24HourWire</h2>
+    <p>24HourWire is an independent site. We are not affiliated with any of the news organizations we link to, and including an outlet is not an endorsement.</p>
+
+    <h2>Advertising and independence</h2>
+    <p>24HourWire is free to use and is supported by advertising, including Google AdSense, and occasional affiliate links (for example, Amazon book recommendations). Advertisers have no influence over which stories appear, how they are grouped, or what briefs say.</p>
+
+    <h2>Contact</h2>
+    <p>Questions, corrections or publisher requests: see our <a href="/contact/">Contact page</a> or email <a href="mailto:admin@24hourwire.news">admin@24hourwire.news</a>.</p>
+
     <footer>
         <p>&copy; 2026 24HourWire. News content &copy; respective publishers.</p>
         <p><a href="/">Home</a> | <a href="/terms/">Terms</a> | <a href="/privacy/">Privacy</a></p>
     </footer>
-    
-    <div style="text-align: center; margin-top: 20px; padding: 20px 0; border-top: 1px solid #eee;">
-        <p style="color: #666; font-size: 0.9rem;">
-            <strong>Contact Us</strong><br>
-            Email: <a href="mailto:admin@24hourwire.news">admin@24hourwire.news</a> | 
-            X: <a href="https://x.com/24HourWire" target="_blank">@24HourWire</a>
-        </p>
-        <p style="color: #888; font-size: 0.8rem; margin-top: 15px;">
-            {% if user.is_authenticated %}
-                {{ user.username }} | <a href="/logout/" style="color: #0066cc;">Logout</a>
-            {% else %}
-                <a href="/login/" style="color: #666;">Admin Login</a>
-            {% endif %}
-        </p>
-    </div>
 
     <script src="{% static 'news/js/theme-toggle.js' %}"></script>
 </body>

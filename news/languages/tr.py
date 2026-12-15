@@ -383,6 +383,7 @@ UI_STRINGS = {
     'footer_terms': 'Koşullar',
     'footer_privacy': 'Gizlilik',
     'footer_about': 'Hakkında',
+    'footer_how_briefs_work': 'Brifingler nasıl çalışır?',
     # Header translations
     'logo_tagline': 'Farklı perspektiflerden haberler',
     'search_placeholder': 'Haber ara...',
