@@ -14,6 +14,9 @@ class PerIPThrottleMiddleware:
         '/healthz',
         '/favicon',
         '/robots.txt',
+        '/ads.txt',
+        '/sitemap',
+        '/news-sitemap',
         '/admin/',
     )
 
@@ -24,14 +27,23 @@ class PerIPThrottleMiddleware:
         if request.path.startswith(self.SKIP_PATHS):
             return self.get_response(request)
 
+        user_agent = request.META.get('HTTP_USER_AGENT', '').lower()
+        # UA-only checks are spoofable (a spoofer bypasses this app throttle, which is the main
+        # defense here: Render's edge can't be configured);
+        # these routes are cached/cheap or bounded by the DB statement timeout.
+        if any(bot in user_agent for bot in (
+            'mediapartners-google', 'adsbot-google', 'googlebot',
+        )):
+            return self.get_response(request)
+
         limit = settings.THROTTLE_REQUESTS_PER_MINUTE
-        if limit == 0:
+        if limit <= 0:
             return self.get_response(request)
 
         ip = request.META.get('HTTP_CF_CONNECTING_IP', '').strip()
         if not ip:
             forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR', '')
-            ip = forwarded_for.split(',')[0].strip()
+            ip = forwarded_for.split(',')[-1].strip()
         if not ip:
             ip = request.META.get('REMOTE_ADDR', '')
 

@@ -88,8 +88,16 @@ MIDDLEWARE = [
     'news.middleware.AnalyticsMiddleware',
 ]
 
-# Per-IP, per-worker fixed-window limit for non-static requests; 0 disables.
-THROTTLE_REQUESTS_PER_MINUTE = int(os.environ.get('THROTTLE_REQUESTS_PER_MINUTE', '120'))
+def _int_env(name, default):
+    """Read an integer environment variable, falling back when invalid."""
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+# Per-IP, per-worker fixed-window limit for non-static requests; <=0 disables.
+THROTTLE_REQUESTS_PER_MINUTE = _int_env('THROTTLE_REQUESTS_PER_MINUTE', 30)
 
 ROOT_URLCONF = 'core.urls'
 
@@ -131,7 +139,7 @@ def _conn_max_age():
 
 def _statement_timeout_ms():
     """Return the optional PostgreSQL statement timeout in milliseconds."""
-    return int(os.environ.get('DB_STATEMENT_TIMEOUT_MS', '0'))
+    return _int_env('DB_STATEMENT_TIMEOUT_MS', 0)
 
 
 if DATABASE_URL:
@@ -224,7 +232,7 @@ LOGGING = {
         'django.request': {
             'handlers': ['console'],
             'level': 'ERROR',
-            'propagate': True,
+            'propagate': False,
         },
     },
 }

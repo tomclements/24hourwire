@@ -6,16 +6,17 @@ import sys
 from unittest import mock
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.http import HttpResponse
-from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 
 from core.throttle import PerIPThrottleMiddleware
 from news.middleware import AnalyticsMiddleware
 
 
 class StatementTimeoutSettingsTests(SimpleTestCase):
-    def _database_options(self, timeout_ms=None):
+    def _settings_snapshot(self, import_manage=False, **environment):
         env = os.environ.copy()
         env.update({
             'DATABASE_URL': 'postgresql://user:pass@localhost:5432/dbname',
@@ -23,12 +24,18 @@ class StatementTimeoutSettingsTests(SimpleTestCase):
             'SECRET_KEY': 'test',
         })
         env.pop('DB_STATEMENT_TIMEOUT_MS', None)
-        if timeout_ms is not None:
-            env['DB_STATEMENT_TIMEOUT_MS'] = str(timeout_ms)
+        for name, value in environment.items():
+            env[name] = str(value)
 
+        import_manage_code = 'import manage; ' if import_manage else ''
         code = (
-            'import json; from core import settings; '
-            "print(json.dumps(settings.DATABASES['default']['OPTIONS']))"
+            f'import json, os; {import_manage_code}from core import settings; '
+            'print(json.dumps({'
+            "'options': settings.DATABASES['default']['OPTIONS'], "
+            "'statement_timeout': settings._statement_timeout_ms(), "
+            "'throttle': settings.THROTTLE_REQUESTS_PER_MINUTE, "
+            "'timeout_env': os.environ.get('DB_STATEMENT_TIMEOUT_MS'), "
+            '}))'
         )
         result = subprocess.run(
             [sys.executable, '-c', code],
@@ -40,6 +47,12 @@ class StatementTimeoutSettingsTests(SimpleTestCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         return json.loads(result.stdout)
 
+    def _database_options(self, timeout_ms=None):
+        environment = {} if timeout_ms is None else {
+            'DB_STATEMENT_TIMEOUT_MS': timeout_ms,
+        }
+        return self._settings_snapshot(**environment)['options']
+
     def test_statement_timeout_added_when_enabled(self):
         options = self._database_options(10000)
         self.assertEqual(options['sslmode'], 'require')
@@ -50,6 +63,25 @@ class StatementTimeoutSettingsTests(SimpleTestCase):
         self.assertEqual(options['sslmode'], 'require')
         self.assertNotIn('options', options)
 
+    def test_invalid_statement_timeout_falls_back_to_disabled(self):
+        for value in ('not-a-number', ''):
+            with self.subTest(value=value):
+                snapshot = self._settings_snapshot(DB_STATEMENT_TIMEOUT_MS=value)
+                self.assertEqual(snapshot['statement_timeout'], 0)
+                self.assertNotIn('options', snapshot['options'])
+
+    def test_invalid_throttle_limit_falls_back_to_default(self):
+        for value in ('not-a-number', ''):
+            with self.subTest(value=value):
+                snapshot = self._settings_snapshot(THROTTLE_REQUESTS_PER_MINUTE=value)
+                self.assertEqual(snapshot['throttle'], 30)
+
+    def test_manage_import_does_not_enable_statement_timeout(self):
+        snapshot = self._settings_snapshot(import_manage=True)
+        self.assertIsNone(snapshot['timeout_env'])
+        self.assertEqual(snapshot['statement_timeout'], 0)
+        self.assertNotIn('options', snapshot['options'])
+
 
 LOC_MEM_CACHE = {
     'default': {
@@ -57,6 +89,36 @@ LOC_MEM_CACHE = {
         'LOCATION': 'hardening-tests',
     },
 }
+
+
+@override_settings(CACHES=LOC_MEM_CACHE)
+class AuthenticatedHomeCacheTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = get_user_model().objects.create_user(
+            username='cache-test-admin', password='testpass', is_staff=True,
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_authenticated_home_bypasses_shared_cache(self):
+        anonymous_first = self.client.get('/?lang=en')
+        self.assertEqual(anonymous_first.status_code, 200)
+        self.assertNotContains(anonymous_first, self.user.username)
+
+        self.client.login(username='cache-test-admin', password='testpass')
+        authenticated = self.client.get('/?lang=en')
+        self.assertEqual(authenticated.status_code, 200)
+        self.assertContains(authenticated, self.user.username)
+        self.assertContains(authenticated, 'Logout')
+        self.assertEqual(authenticated['Cache-Control'], 'private, no-cache')
+
+        self.client.logout()
+        anonymous_later = self.client.get('/?lang=en')
+        self.assertEqual(anonymous_later.status_code, 200)
+        self.assertNotContains(anonymous_later, self.user.username)
+        self.assertNotContains(anonymous_later, 'Logout')
 
 
 @override_settings(CACHES=LOC_MEM_CACHE)
@@ -79,20 +141,40 @@ class PerIPThrottleMiddlewareTests(SimpleTestCase):
         self.assertEqual(responses[-1]['Retry-After'], '60')
         self.assertEqual(self.get_response.call_count, 2)
 
-    def test_healthz_and_static_paths_are_never_throttled(self):
+    def test_exempt_paths_are_never_throttled(self):
         with override_settings(THROTTLE_REQUESTS_PER_MINUTE=1):
-            for path in ('/healthz', '/static/news/site.css'):
+            for path in (
+                '/healthz', '/static/news/site.css', '/ads.txt',
+                '/sitemap.xml', '/news-sitemap.xml',
+            ):
                 with self.subTest(path=path):
                     for _ in range(3):
                         self.assertEqual(self.request(path).status_code, 200)
             self.assertEqual(self.request().status_code, 200)
             self.assertEqual(self.request().status_code, 429)
 
-    def test_zero_limit_disables_throttling(self):
-        with override_settings(THROTTLE_REQUESTS_PER_MINUTE=0):
-            for _ in range(3):
-                self.assertEqual(self.request().status_code, 200)
-        self.assertEqual(self.get_response.call_count, 3)
+    def test_google_crawler_user_agents_are_never_throttled(self):
+        user_agents = (
+            'Mozilla/5.0 (compatible; Mediapartners-Google/2.1)',
+            'Mozilla/5.0 (compatible; AdsBot-Google/2.1)',
+            'Mozilla/5.0 (compatible; Googlebot/2.1)',
+        )
+        with override_settings(THROTTLE_REQUESTS_PER_MINUTE=1):
+            for user_agent in user_agents:
+                with self.subTest(user_agent=user_agent):
+                    for _ in range(3):
+                        response = self.request(HTTP_USER_AGENT=user_agent)
+                        self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.request().status_code, 200)
+            self.assertEqual(self.request().status_code, 429)
+
+    def test_non_positive_limit_disables_throttling(self):
+        for limit in (0, -1):
+            with self.subTest(limit=limit):
+                with override_settings(THROTTLE_REQUESTS_PER_MINUTE=limit):
+                    for _ in range(3):
+                        self.assertEqual(self.request().status_code, 200)
+        self.assertEqual(self.get_response.call_count, 6)
 
     def test_cloudflare_connecting_ip_takes_precedence(self):
         with override_settings(THROTTLE_REQUESTS_PER_MINUTE=1):
@@ -110,6 +192,46 @@ class PerIPThrottleMiddlewareTests(SimpleTestCase):
         self.assertEqual(second.status_code, 429)
         self.assertEqual(other_ip.status_code, 200)
 
+    def test_forwarded_for_fallback_uses_last_entry(self):
+        with override_settings(THROTTLE_REQUESTS_PER_MINUTE=1):
+            first = self.request(
+                HTTP_X_FORWARDED_FOR='203.0.113.1, 198.51.100.10',
+            )
+            same_proxy = self.request(
+                HTTP_X_FORWARDED_FOR='203.0.113.2, 198.51.100.10',
+            )
+            other_proxy = self.request(
+                HTTP_X_FORWARDED_FOR='203.0.113.1, 198.51.100.11',
+            )
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(same_proxy.status_code, 429)
+        self.assertEqual(other_proxy.status_code, 200)
+
+
+class GenerateNowEnvironmentTests(TestCase):
+    def test_generate_now_removes_statement_timeout_from_child_env(self):
+        get_user_model().objects.create_user(
+            username='env-poll-staff', password='testpass', is_staff=True,
+        )
+        self.client.login(username='env-poll-staff', password='testpass')
+
+        with mock.patch.dict(
+            os.environ, {'DB_STATEMENT_TIMEOUT_MS': '10000'}, clear=False,
+        ):
+            with mock.patch('subprocess.Popen') as mock_popen:
+                response = self.client.post('/polls/manage/', {
+                    'action': 'generate_now',
+                })
+            self.assertEqual(os.environ['DB_STATEMENT_TIMEOUT_MS'], '10000')
+
+        self.assertEqual(response.status_code, 302)
+        mock_popen.assert_called_once()
+        kwargs = mock_popen.call_args.kwargs
+        self.assertIn('env', kwargs)
+        self.assertNotIn('DB_STATEMENT_TIMEOUT_MS', kwargs['env'])
+        self.assertEqual(kwargs['env'].get('PATH'), os.environ.get('PATH'))
+
 
 class HardeningConfigurationTests(SimpleTestCase):
     def test_middleware_order(self):
@@ -126,7 +248,7 @@ class HardeningConfigurationTests(SimpleTestCase):
         self.assertEqual(console['stream'], 'ext://sys.stdout')
         self.assertIn('console', request_logger['handlers'])
         self.assertEqual(request_logger['level'], 'ERROR')
-        self.assertTrue(request_logger['propagate'])
+        self.assertFalse(request_logger['propagate'])
         self.assertFalse(logging_config['disable_existing_loggers'])
         self.assertNotIn('django.db.backends', logging_config['loggers'])
 
