@@ -10,10 +10,15 @@ Captures:
 No IP addresses, cookies, or session data stored.
 """
 
+import hashlib
 import threading
+import time
 
+from django.conf import settings
+from django.core.cache import cache
 from django.db import close_old_connections, connection
 
+from core.throttle import get_client_ip
 from .models import AnalyticsEvent
 
 
@@ -112,7 +117,8 @@ class AnalyticsMiddleware:
         # Get user agent (truncated)
         user_agent = request.META.get('HTTP_USER_AGENT', '')[:200]
         
-        is_bot = self._is_bot(user_agent)
+        behavior_bot = self._is_behavior_bot(request)
+        is_bot = self._is_bot(user_agent) or behavior_bot
 
         payload = {
             "event_type": event_type,
@@ -130,7 +136,34 @@ class AnalyticsMiddleware:
         """Detect if user agent is a bot/crawler."""
         ua_lower = user_agent.lower()
         return any(pattern in ua_lower for pattern in self.BOT_PATTERNS)
-    
+
+    def _is_behavior_bot(self, request):
+        """Flag an IP after too many recorded requests in one fixed minute."""
+        limit = settings.ANALYTICS_BOT_PAGEVIEWS_PER_MINUTE
+        if limit <= 0:
+            return False
+
+        ip_hash = hashlib.sha256(get_client_ip(request).encode('utf-8')).hexdigest()
+        flagged_key = f'analytics-bot-flagged:{ip_hash}'
+        if cache.get(flagged_key):
+            return True
+
+        minute = int(time.time() // 60)
+        count_key = f'analytics-pageviews:{ip_hash}:{minute}'
+        if cache.add(count_key, 1, timeout=60):
+            count = 1
+        else:
+            try:
+                count = cache.incr(count_key)
+            except ValueError:
+                cache.add(count_key, 1, timeout=60)
+                count = 1
+
+        if count > limit:
+            cache.set(flagged_key, 1, timeout=3600)
+            return True
+        return False
+
     def _get_event_type(self, path):
         """Determine event type from URL path."""
         if path.startswith('/feed'):

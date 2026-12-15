@@ -99,6 +99,11 @@ def _int_env(name, default):
 # Per-IP, per-worker fixed-window limit for non-static requests; <=0 disables.
 THROTTLE_REQUESTS_PER_MINUTE = _int_env('THROTTLE_REQUESTS_PER_MINUTE', 30)
 
+# Recorded analytics requests per IP per fixed minute before flagging as a bot; 0 disables.
+ANALYTICS_BOT_PAGEVIEWS_PER_MINUTE = _int_env(
+    'ANALYTICS_BOT_PAGEVIEWS_PER_MINUTE', 20
+)
+
 ROOT_URLCONF = 'core.urls'
 
 TEMPLATES = [

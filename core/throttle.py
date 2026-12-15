@@ -5,6 +5,17 @@ from django.core.cache import cache
 from django.http import HttpResponse
 
 
+def get_client_ip(request):
+    """Use the same proxy-aware client address for throttling and analytics."""
+    ip = request.META.get('HTTP_CF_CONNECTING_IP', '').strip()
+    if not ip:
+        forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR', '')
+        ip = forwarded_for.split(',')[-1].strip()
+    if not ip:
+        ip = request.META.get('REMOTE_ADDR', '')
+    return ip
+
+
 class PerIPThrottleMiddleware:
     """Apply a light fixed-window request limit without database access."""
 
@@ -40,12 +51,7 @@ class PerIPThrottleMiddleware:
         if limit <= 0:
             return self.get_response(request)
 
-        ip = request.META.get('HTTP_CF_CONNECTING_IP', '').strip()
-        if not ip:
-            forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR', '')
-            ip = forwarded_for.split(',')[-1].strip()
-        if not ip:
-            ip = request.META.get('REMOTE_ADDR', '')
+        ip = get_client_ip(request)
 
         minute = int(time.time() // 60)
         key = f'per-ip-throttle:{ip}:{minute}'
