@@ -78,7 +78,9 @@ class AnalyticsMiddleware:
         'whatsapp', 'telegrambot', 'slackbot',
         'googlebot', 'bingbot', 'yandex', 'baidu',
         'ahrefs', 'semrush', 'rogerbot',
-        'python-requests', 'curl', 'wget', 'httpie',
+        'python-requests', 'python-urllib', 'curl', 'wget', 'httpie',
+        'aiohttp', 'httpx', 'go-http-client', 'okhttp', 'scrapy',
+        'java/', 'libwww', 'phantomjs',
         'scan', 'audit', 'check',
         'headless',  # HeadlessChrome (Playwright, Puppeteer, etc.)
     ]

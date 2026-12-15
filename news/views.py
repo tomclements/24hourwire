@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.shortcuts import render, redirect
 from django.core import signing
 from django.http import Http404, HttpResponse
@@ -352,7 +353,7 @@ def _home_impl(request):
 
 
 # Cached variant: used by home() when no personal source exclusions are present.
-_home_cached = cache_page(60)(vary_on_headers('Accept-Language')(_home_impl))
+_home_cached = cache_page(settings.CACHE_TIMEOUT_HOME)(vary_on_headers('Accept-Language')(_home_impl))
 
 
 @ensure_csrf_cookie
@@ -1280,7 +1281,7 @@ def analytics_dashboard(request):
 
 
 @ensure_csrf_cookie
-@cache_page(300)  # 5 minutes — topic content changes with new stories
+@cache_page(settings.CACHE_TIMEOUT_TOPIC)  # 5 minutes — topic content changes with new stories
 def topic_detail(request, slug):
     """Display an evergreen topic hub page with live matching stories.
     
