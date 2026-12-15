@@ -323,9 +323,6 @@ CATEGORY_KEYWORDS_WEIGHTED = {
 UI_STRINGS = {
     'subtitle': 'अपना झुकाव चुनें | वायर सेवाएं और अन्य फीड | पिछले 24 घंटे',
     'how_it_works': 'यह कैसे काम करता है',
-    'privacy_text': 'केवल संदर्भ विज्ञापन, कोई ट्रैकिंग कुकीज़ नहीं।',
-    'privacy_link': 'गोपनीयता',
-    'got_it': 'ठीक',
     'sources': 'स्रोत:',
     'center_default': 'केंद्रीय स्रोत (डिफ़ॉल्ट)',
     'all_sources': 'सभी स्रोत',

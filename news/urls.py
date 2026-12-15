@@ -18,6 +18,7 @@ urlpatterns = [
     path('different-angle/<int:story_id>/', views.different_angle, name='different_angle'),
     path('go/<str:token>/', views.branded_redirect, name='branded_redirect'),
     path('story/<int:story_id>/', views.story_share, name='story_share'),
+    path('brief/<int:brief_id>/<slug:slug>/', views.brief_detail, name='brief_detail'),
     # RSS Feeds
     path('feed/', GlobalFeed(), name='feed_global'),
     path('feed/<str:language>/', LanguageFeed(), name='feed_language'),

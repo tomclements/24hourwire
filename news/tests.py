@@ -22,8 +22,8 @@ from django.core.management import call_command
 
 from django.contrib.auth.models import User
 from news.models import (
-    Story, StoryCategory, StoryCluster, Topic, Poll, PollVote, AnalyticsEvent,
-    RecommendedBook, RecommendedProduct,
+    Story, StoryCategory, StoryCluster, StoryBrief, StoryBriefLink,
+    Topic, Poll, PollVote, AnalyticsEvent, RecommendedBook, RecommendedProduct,
     title_fingerprint, normalize_url, build_clusters, clean_title,
 )
 from news.views import story_share, different_angle, branded_redirect
@@ -4473,8 +4473,13 @@ class SeedPlaywrightStoriesTests(TestCase):
         from django.core.management import call_command
         call_command("seed_playwright_stories")
         first = Story.objects.count()
+        first_briefs = StoryBrief.objects.count()
+        first_links = StoryBriefLink.objects.count()
         call_command("seed_playwright_stories")
         self.assertEqual(Story.objects.count(), first)
+        self.assertEqual(StoryBrief.objects.count(), first_briefs)
+        self.assertEqual(StoryBriefLink.objects.count(), first_links)
+        self.assertEqual(StoryBrief.objects.filter(is_indexable=True).count(), 2)
 
 
 class TopicMatchingPrecisionTests(TestCase):

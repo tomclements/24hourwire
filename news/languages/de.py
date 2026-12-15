@@ -418,9 +418,6 @@ CATEGORY_KEYWORDS_WEIGHTED = {
 UI_STRINGS = {
     'subtitle': 'Wählen Sie Ihre Ausrichtung | Nachrichtenagenturen und andere Feeds | Letzte 24 Stunden',
     'how_it_works': 'So funktioniert es',
-    'privacy_text': 'Nur kontextbezogene Anzeigen, keine Tracking-Cookies.',
-    'privacy_link': 'Datenschutz',
-    'got_it': 'OK',
     'sources': 'Quellen:',
     'center_default': 'Zentrale Quellen (Standard)',
     'all_sources': 'Alle Quellen',

@@ -1,0 +1,155 @@
+.brief-detail {
+    width: 100%;
+    max-width: 800px;
+    min-width: 0;
+    margin: 0 auto;
+}
+
+.brief-detail *,
+.brief-detail *::before,
+.brief-detail *::after {
+    min-width: 0;
+}
+
+.brief-breadcrumb {
+    margin-bottom: 20px;
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+}
+
+.brief-breadcrumb a,
+.brief-source a {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+.brief-breadcrumb a:hover,
+.brief-source a:hover {
+    text-decoration: underline;
+}
+
+.brief-header {
+    padding: 28px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--bg-secondary);
+}
+
+.brief-kicker {
+    margin-bottom: 8px;
+    color: var(--accent);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.brief-header h1 {
+    color: var(--primary);
+    font-size: clamp(1.75rem, 5vw, 2.5rem);
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+}
+
+.brief-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+    margin-top: 16px;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.brief-section {
+    margin-top: 32px;
+}
+
+.brief-section h2 {
+    margin-bottom: 14px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    color: var(--primary);
+    font-size: 1.25rem;
+    overflow-wrap: anywhere;
+}
+
+.brief-summary,
+.brief-differences,
+.brief-source {
+    overflow-wrap: anywhere;
+}
+
+.brief-summary {
+    color: var(--text-secondary);
+    font-size: 1.05rem;
+    line-height: 1.8;
+}
+
+.brief-summary p {
+    margin-bottom: 16px;
+}
+
+.brief-summary p:last-child {
+    margin-bottom: 0;
+}
+
+.brief-differences {
+    display: grid;
+    gap: 12px;
+    padding-inline-start: 24px;
+    color: var(--text-secondary);
+    line-height: 1.7;
+}
+
+.brief-sources {
+    display: grid;
+    gap: 12px;
+    list-style: none;
+}
+
+.brief-source {
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-primary);
+}
+
+.brief-source a {
+    display: block;
+    font-weight: 600;
+    line-height: 1.5;
+}
+
+.brief-source-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-top: 8px;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.brief-disclosure {
+    margin-top: 28px;
+    padding: 16px;
+    border-radius: var(--radius);
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+    .brief-header {
+        padding: 20px;
+    }
+
+    .brief-section {
+        margin-top: 26px;
+    }
+
+    .brief-summary {
+        font-size: 1rem;
+    }
+}

@@ -1,3 +1,5 @@
+import json
+
 from django.shortcuts import render, redirect
 from django.core import signing
 from django.http import Http404, HttpResponse
@@ -11,7 +13,9 @@ from datetime import timedelta
 from django.contrib.auth import login, logout, authenticate
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib import messages
-from .models import Story, StoryCluster, AnalyticsEvent, Topic, Poll, PollGenerationConfig
+from .models import Story, StoryCluster, StoryBriefLink, AnalyticsEvent, Topic, Poll, PollGenerationConfig
+from .briefs.public import briefs_enabled, public_briefs
+from .context_processors import JS_UI_KEYS
 from .sources_config import (
     LANGUAGE_SOURCE_INFO, DEFAULT_SOURCES, SOURCES, LANGUAGE_NAMES,
     PAYWALLED_SOURCES, CATEGORY_KEYWORDS, CATEGORY_NAMES, UI_STRINGS,
@@ -177,6 +181,21 @@ def _annotate_representative_story(story, cluster, lang_source_info):
     story.covered_by_sources = cluster.sources
 
 
+def _attach_story_briefs(stories, language):
+    """Attach at most one public brief to each representative without N+1 queries."""
+    if not stories or not briefs_enabled():
+        return
+    stories_by_id = {story.id: story for story in stories}
+    links = StoryBriefLink.objects.filter(
+        story_id__in=stories_by_id,
+        brief__in=public_briefs().filter(language=language),
+    ).select_related('brief').order_by('story_id', '-brief__updated_at', '-brief__id')
+    for link in links:
+        story = stories_by_id[link.story_id]
+        if not hasattr(story, 'story_brief'):
+            story.story_brief = link.brief
+
+
 def _home_impl(request):
     cutoff = timezone.now() - timedelta(hours=24)
 
@@ -225,6 +244,8 @@ def _home_impl(request):
 
         _annotate_representative_story(rep, cluster, lang_source_info)
         most_covered_stories.append(rep)
+
+    _attach_story_briefs(most_covered_stories, language)
 
     # Fetch active book and product recommendations for English categories
     recommended_books = {}
@@ -601,6 +622,34 @@ def branded_redirect(request, token):
     })
 
 
+def brief_detail(request, brief_id, slug):
+    """Render a persisted public brief; unpublished content stays unavailable."""
+    brief = public_briefs().filter(pk=brief_id).first()
+    if brief is None:
+        raise Http404("Brief not found")
+    if slug != brief.slug:
+        return redirect(brief.get_absolute_url(), permanent=True)
+
+    language = brief.language
+    strings = UI_STRINGS.get(language, UI_STRINGS['en'])
+    source_names = list(dict.fromkeys(
+        item.get('source', '')
+        for item in (brief.sources or [])
+        if isinstance(item, dict) and item.get('source')
+    ))
+    response = render(request, 'brief_detail.html', {
+        'brief': brief,
+        'language': language,
+        'language_names': LANGUAGE_NAMES,
+        'selected_sources': source_names,
+        't': strings,
+        'ui_json': json.dumps({key: strings.get(key, '') for key in JS_UI_KEYS}),
+    })
+    # The shared base template shows account details to logged-in users.
+    response['Cache-Control'] = 'private, no-cache'
+    return response
+
+
 @cache_page(600)  # Cache sitemaps for 10 minutes
 def sitemap(request):
     """Generate standard XML sitemap for static pages."""
@@ -623,6 +672,14 @@ def sitemap(request):
             'changefreq': 'hourly',
         })
 
+    for brief in public_briefs().order_by('-updated_at')[:5000]:
+        urls.append({
+            'loc': f'https://24hourwire.news{brief.get_absolute_url()}',
+            'lastmod': brief.updated_at.strftime('%Y-%m-%d'),
+            'priority': '0.8',
+            'changefreq': 'hourly',
+        })
+
     output = StringIO()
     xml = SimplerXMLGenerator(output, 'utf-8')
     xml.startDocument()
@@ -634,7 +691,7 @@ def sitemap(request):
     for url in urls:
         xml.startElement('url', {})
         xml.addQuickElement('loc', url['loc'])
-        xml.addQuickElement('lastmod', now)
+        xml.addQuickElement('lastmod', url.get('lastmod', now))
         xml.addQuickElement('changefreq', url['changefreq'])
         xml.addQuickElement('priority', url['priority'])
         xml.endElement('url')

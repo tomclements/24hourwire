@@ -339,9 +339,6 @@ CATEGORY_KEYWORDS_WEIGHTED = {
 UI_STRINGS = {
     'subtitle': 'バイアスを選択 | ワイヤーサービスとその他のフィード | 過去24時間',
     'how_it_works': '仕組み',
-    'privacy_text': 'コンテキスト広告のみ、トラッキングクッキーなし。',
-    'privacy_link': 'プライバシー',
-    'got_it': 'OK',
     'sources': 'ソース:',
     'center_default': '中央ソース（デフォルト）',
     'all_sources': 'すべてのソース',

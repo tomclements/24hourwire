@@ -388,9 +388,6 @@ CATEGORY_KEYWORDS_WEIGHTED = {
 UI_STRINGS = {
     'subtitle': 'Choisissez votre biais | Services de presse et autres flux | Dernières 24 heures',
     'how_it_works': 'Comment ça marche',
-    'privacy_text': 'Publicités contextuelles uniquement, pas de cookies de traçage.',
-    'privacy_link': 'Confidentialité',
-    'got_it': 'OK',
     'sources': 'Sources :',
     'center_default': 'Sources centrales (par défaut)',
     'all_sources': 'Toutes les sources',

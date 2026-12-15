@@ -347,9 +347,6 @@ CATEGORY_KEYWORDS_WEIGHTED = {
 UI_STRINGS = {
     'subtitle': '편향 선택 | 통신사 및 기타 피드 | 지난 24시간',
     'how_it_works': '작동 방식',
-    'privacy_text': '문맥 광고만, 추적 쿠키 없음.',
-    'privacy_link': '개인정보',
-    'got_it': '확인',
     'sources': '출처:',
     'center_default': '중립 출처 (기본)',
     'all_sources': '모든 출처',

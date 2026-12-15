@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% load static %}
+{% load news_extras %}
+
+{% block title %}{{ brief.headline }} | 24HourWire{% endblock %}
+{% block description %}{{ brief.summary|truncatechars:200 }}{% endblock %}
+
+{% block head_meta %}
+    <meta name="robots" content="index, follow">
+    <meta property="og:title" content="{{ brief.headline }}">
+    <meta property="og:description" content="{{ brief.summary|truncatechars:200 }}">
+    <meta property="og:type" content="article">
+    <meta property="og:url" content="https://24hourwire.news{{ brief.get_absolute_url }}">
+    <meta property="og:site_name" content="24HourWire">
+    <meta property="og:image" content="https://24hourwire.news{% static 'news/images/logo.jpg' %}">
+    <meta property="og:image:alt" content="24HourWire - {{ brief.headline }}">
+    <meta property="og:locale" content="{% if language == 'es' %}es_ES{% else %}en_US{% endif %}">
+    <meta property="article:published_time" content="{{ brief.first_seen|date:'c' }}">
+    <meta property="article:modified_time" content="{{ brief.updated_at|date:'c' }}">
+
+    <meta name="twitter:card" content="summary">
+    <meta name="twitter:site" content="@24HourWire">
+    <meta name="twitter:creator" content="@24HourWire">
+    <meta name="twitter:title" content="{{ brief.headline }}">
+    <meta name="twitter:description" content="{{ brief.summary|truncatechars:200 }}">
+    <meta name="twitter:image" content="https://24hourwire.news{% static 'news/images/logo.jpg' %}">
+    <meta name="twitter:image:alt" content="24HourWire - {{ brief.headline }}">
+
+    <link rel="canonical" href="https://24hourwire.news{{ brief.get_absolute_url }}">
+{% endblock %}
+
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'news/css/brief.css' %}">
+{% endblock %}
+
+{% block content %}
+<article class="brief-detail" itemscope itemtype="https://schema.org/NewsArticle">
+    <nav class="brief-breadcrumb" aria-label="{% if language == 'es' %}Miga de pan{% else %}Breadcrumb{% endif %}">
+        <a href="/?lang={{ language }}">{{ t.brief_back_home|default:"Back to latest news" }}</a>
+    </nav>
+
+    <header class="brief-header">
+        <p class="brief-kicker">{{ t.brief_kicker|default:"Story brief" }}</p>
+        <h1 itemprop="headline">{{ brief.headline }}</h1>
+        <div class="brief-meta">
+            <span><bdi>{{ brief.source_count|source_count_label:language }}</bdi></span>
+            <span>{{ t.brief_updated|default:"Updated" }} <bdi dir="auto">{{ brief.updated_at|local_timesince:language }}</bdi></span>
+        </div>
+    </header>
+
+    <section class="brief-section" aria-labelledby="brief-summary-heading">
+        <h2 id="brief-summary-heading">{{ t.brief_summary_heading|default:"What happened" }}</h2>
+        <div class="brief-summary" itemprop="articleBody">{{ brief.summary|linebreaks }}</div>
+    </section>
+
+    {% if brief.differences %}
+    <section class="brief-section" aria-labelledby="brief-differences-heading">
+        <h2 id="brief-differences-heading">{{ t.brief_differences_heading|default:"How coverage differs" }}</h2>
+        <ul class="brief-differences">
+            {% for difference in brief.differences %}<li>{{ difference }}</li>{% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    {% if brief.unclear %}
+    <section class="brief-section" aria-labelledby="brief-unclear-heading">
+        <h2 id="brief-unclear-heading">{{ t.brief_unclear_heading|default:"What remains unclear" }}</h2>
+        <div class="brief-summary">{{ brief.unclear|linebreaks }}</div>
+    </section>
+    {% endif %}
+
+    {% if brief.sources %}
+    <section class="brief-section" aria-labelledby="brief-sources-heading">
+        <h2 id="brief-sources-heading">{{ t.brief_sources_heading|default:"Sources" }}</h2>
+        <ul class="brief-sources">
+            {% for source in brief.sources %}
+            <li class="brief-source">
+                <a href="{{ source.url }}" target="_blank" rel="noopener" itemprop="citation">{{ source.title }}</a>
+                <div class="brief-source-meta">
+                    <span>{{ source.source }}</span>
+                    {% if source.bias_label %}<span>{{ source.bias_label|bias_label:language }}</span>{% endif %}
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    <p class="brief-disclosure">{{ t.brief_ai_disclosure|default:"Automatically generated from the linked reporting. Check the original sources for details." }}</p>
+</article>
+{% endblock %}

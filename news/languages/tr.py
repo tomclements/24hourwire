@@ -348,9 +348,6 @@ CATEGORY_KEYWORDS_WEIGHTED = {
 UI_STRINGS = {
     'subtitle': 'Yöneliminizi seçin | Haber ajansları ve diğer kaynaklar | Son 24 saat',
     'how_it_works': 'Nasıl çalışır',
-    'privacy_text': 'Yalnızca bağlamsal reklamlar, izleme çerezi yok.',
-    'privacy_link': 'Gizlilik',
-    'got_it': 'Tamam',
     'sources': 'Kaynaklar:',
     'center_default': 'Merkez kaynaklar (varsayılan)',
     'all_sources': 'Tüm kaynaklar',

@@ -5,6 +5,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
+from django.urls import reverse
 from django.utils import timezone
 
 
@@ -289,6 +290,9 @@ class StoryBrief(models.Model):
 
     def __str__(self):
         return self.headline or f'Pending brief {self.pk}'
+
+    def get_absolute_url(self):
+        return reverse('brief_detail', kwargs={'brief_id': self.pk, 'slug': self.slug})
 
 
 class StoryBriefLink(models.Model):

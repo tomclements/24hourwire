@@ -361,9 +361,6 @@ CATEGORY_KEYWORDS_WEIGHTED = {
 UI_STRINGS = {
     'subtitle': 'اختر توجهك | خدمات الأنباء والتغذية الأخرى | آخر 24 ساعة',
     'how_it_works': 'كيف يعمل',
-    'privacy_text': 'إعلانات سياقية فقط، بدون ملفات تعريف ارتباط تتبعية.',
-    'privacy_link': 'الخصوصية',
-    'got_it': 'موافق',
     'sources': 'المصادر:',
     'center_default': 'المصادر المركزية (افتراضي)',
     'all_sources': 'جميع المصادر',
