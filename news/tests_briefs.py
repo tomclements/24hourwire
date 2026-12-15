@@ -1,0 +1,981 @@
+"""Tests for persisted briefs; every provider interaction is mocked."""
+
+import copy
+import json
+import os
+from datetime import timedelta
+from io import BytesIO, StringIO
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
+
+from django.core.management import call_command
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
+
+from news.briefs.generate import apply_retention, generate_briefs
+from news.briefs.quality import check_quality
+from news.llm import LLMError, generate_json, provider_enabled, redact_text, reset_circuit_breakers
+from news.models import BriefUsage, Story, StoryBrief, StoryBriefLink, StoryCluster
+
+
+SOURCE_INPUTS = [
+    {
+        'source': 'Reuters',
+        'title': 'City council approves housing plan after lengthy public debate',
+        'excerpt': (
+            'Reuters says the council approved a housing plan on Monday. The measure allows '
+            'new apartments near transit and includes funding for affordable homes. '
+            'Mayor Anna Smith supported the decision.'
+        ),
+    },
+    {
+        'source': 'BBC',
+        'title': 'Housing measure wins approval as residents raise transport concerns',
+        'excerpt': (
+            'BBC reports that residents raised concerns about buses and parking. The city '
+            'will review transport impacts next year. Anna Smith said implementation '
+            'would begin gradually.'
+        ),
+    },
+    {
+        'source': 'AP',
+        'title': 'Affordable housing funding details remain uncertain after council vote',
+        'excerpt': (
+            'AP notes that the final cost is not yet settled. Officials expect further '
+            'meetings about the budget and timing.'
+        ),
+    },
+]
+
+VALID_OUTPUT = {
+    'headline': 'Outlets weigh different aspects of a developing decision',
+    'summary': (
+        'Reuters discusses the decision while BBC highlights community reaction and AP '
+        'focuses on unresolved details. One account gives greater attention to domestic '
+        'priorities, another considers practical effects, and the third examines questions '
+        'still facing officials. The coverage collectively presents a developing situation '
+        'with several perspectives rather than a single complete picture. Readers can see '
+        'agreement around the central event alongside different choices about emphasis, '
+        'context and timing. Each newsroom supplies its own framing, so the available '
+        'accounts complement one another. Specific details remain under review, and later '
+        'updates may clarify how the process unfolds. Several accounts also note that '
+        'further explanation is still needed before the next stage begins. For now, the clearest conclusion is '
+        'that the event has prompted broad interest, active scrutiny and continuing '
+        'questions from people affected by the outcome.'
+    ),
+    'differences': [
+        'Reuters gives more attention to the central decision and domestic priorities.',
+        'BBC highlights community reaction and practical effects.',
+        'AP focuses on unresolved details and questions facing officials.',
+    ],
+    'unclear': '',
+}
+
+
+def valid_output():
+    return copy.deepcopy(VALID_OUTPUT)
+
+
+class BriefQualityTests(SimpleTestCase):
+    def test_valid_output_passes(self):
+        result = check_quality(valid_output(), SOURCE_INPUTS)
+        self.assertTrue(result['ok'], result['reasons'])
+        self.assertEqual(result['reasons'], [])
+        self.assertIn('summary_words', result['scores'])
+
+    def test_summary_length_bounds(self):
+        for count in (119, 221):
+            with self.subTest(count=count):
+                data = valid_output()
+                data['summary'] = ' '.join(['ordinary'] * count)
+                result = check_quality(data, SOURCE_INPUTS)
+                self.assertIn('summary_length', result['reasons'])
+
+    def test_difference_count_and_headline_bounds(self):
+        data = valid_output()
+        data['differences'] = data['differences'][:1]
+        data['headline'] = 'x' * 111
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertIn('difference_count', result['reasons'])
+        self.assertIn('headline_length', result['reasons'])
+
+        data = valid_output()
+        data['differences'] = data['differences'] + ['Reuters adds context.', 'BBC adds detail.']
+        self.assertIn('difference_count', check_quality(data, SOURCE_INPUTS)['reasons'])
+
+    def test_copied_six_word_shingle_is_rejected(self):
+        data = valid_output()
+        data['summary'] += ' City council approves housing plan after.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertFalse(result['ok'])
+        self.assertIn('copied_shingle', result['reasons'])
+
+    def test_overlap_above_35_percent_is_rejected(self):
+        data = valid_output()
+        data['summary'] = 'council housing transit apartments affordable funding ' * 20
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertIn('token_overlap', result['reasons'])
+        self.assertGreater(result['scores']['token_overlap'], 0.35)
+
+    def test_number_not_in_input_is_rejected(self):
+        data = valid_output()
+        data['summary'] += ' A figure of 999.'
+        self.assertIn('ungrounded_numbers', check_quality(data, SOURCE_INPUTS)['reasons'])
+
+    def test_capitalized_multiword_name_not_in_input_is_rejected(self):
+        data = valid_output()
+        data['summary'] += ' José Exampleshire remains unconfirmed.'
+        self.assertIn('ungrounded_names', check_quality(data, SOURCE_INPUTS)['reasons'])
+
+    def test_grounded_name_is_allowed(self):
+        data = valid_output()
+        data['unclear'] = 'Anna Smith has not supplied a final timetable.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertTrue(result['ok'], result['reasons'])
+
+    def test_sentence_initial_words_and_grounded_single_names_pass(self):
+        sources = copy.deepcopy(SOURCE_INPUTS)
+        sources[0]['excerpt'] += (
+            ' Grounding notes mention White House, Washington, Trump, Zelensky, Macron and Paris.'
+        )
+        data = valid_output()
+        data['unclear'] = (
+            'The White House responded. In Washington, officials met. '
+            'Tuesday. However Trump responded. Officials thanked Zelensky, Macron and Paris.'
+        )
+        result = check_quality(data, sources)
+        self.assertTrue(result['ok'], result['reasons'])
+
+    def test_ungrounded_single_word_names_are_rejected(self):
+        for name in ('Zelensky', 'Macron', 'Paris'):
+            with self.subTest(name=name):
+                data = valid_output()
+                data['unclear'] = f'Officials thanked {name} yesterday.'
+                self.assertIn('ungrounded_names', check_quality(data, SOURCE_INPUTS)['reasons'])
+
+    def test_single_names_must_match_complete_input_words(self):
+        sources = copy.deepcopy(SOURCE_INPUTS)
+        sources[0]['excerpt'] += ' A comparison mentioned a trumpet.'
+        for name in ('Paris', 'Trump'):
+            with self.subTest(name=name):
+                data = valid_output()
+                data['unclear'] = f'Officials mentioned {name} yesterday.'
+                self.assertIn('ungrounded_names', check_quality(data, sources)['reasons'])
+
+    def test_banned_phrases_and_placeholders(self):
+        cases = {
+            'As an AI': 'banned_phrase',
+            'I cannot': 'banned_phrase',
+            'In conclusion': 'banned_phrase',
+            'delve': 'banned_phrase',
+            'it is important to note': 'banned_phrase',
+            'stay tuned': 'banned_phrase',
+            'according to reports': 'banned_phrase',
+            'Breaking:': 'banned_phrase',
+            'Lorem': 'placeholder',
+            'TBD': 'placeholder',
+            '[': 'placeholder',
+            '{': 'placeholder',
+            '# Heading': 'markdown_header',
+            'https://example.com': 'url',
+        }
+        for text, reason in cases.items():
+            with self.subTest(text=text):
+                data = valid_output()
+                data['unclear'] = text
+                self.assertIn(reason, check_quality(data, SOURCE_INPUTS)['reasons'])
+
+    def test_non_english_output_is_rejected(self):
+        data = valid_output()
+        data['summary'] = 'casa ' * 120
+        self.assertIn('language', check_quality(data, SOURCE_INPUTS)['reasons'])
+
+    def test_difference_bullet_must_name_real_outlet(self):
+        data = valid_output()
+        data['differences'] = ['Coverage varies in emphasis.', 'Details remain uncertain.']
+        self.assertIn('outlet_attribution', check_quality(data, SOURCE_INPUTS)['reasons'])
+
+    def test_duplicate_source_headline_is_rejected(self):
+        data = valid_output()
+        data['headline'] = SOURCE_INPUTS[0]['title']
+        self.assertIn('duplicate_headline', check_quality(data, SOURCE_INPUTS)['reasons'])
+
+
+class LLMClientTests(SimpleTestCase):
+    def setUp(self):
+        reset_circuit_breakers()
+
+    def tearDown(self):
+        reset_circuit_breakers()
+
+    def test_openai_success_uses_json_mode_and_records_usage(self):
+        response = MagicMock()
+        response.choices[0].message.content = json.dumps(valid_output())
+        response.usage.prompt_tokens = 123
+        response.usage.completion_tokens = 45
+        client = MagicMock()
+        client.chat.completions.create.return_value = response
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key'}, clear=False), \
+                patch('openai.OpenAI', return_value=client) as openai_class, \
+                patch.dict(os.environ, {'BRIEFS_OPENAI_MODEL': 'gpt-6-luna'}):
+            data, usage, provider, model = generate_json('system', 'user', '{}')
+
+        self.assertEqual(data['headline'], VALID_OUTPUT['headline'])
+        self.assertEqual((provider, model), ('openai', 'gpt-6-luna'))
+        self.assertEqual((usage['tokens_in'], usage['tokens_out']), (123, 45))
+        self.assertFalse(usage['estimated'])
+        self.assertEqual(usage['calls'], 1)
+        kwargs = client.chat.completions.create.call_args.kwargs
+        self.assertEqual(kwargs['response_format'], {'type': 'json_object'})
+        self.assertEqual(kwargs['temperature'], 0.3)
+        self.assertEqual(openai_class.call_args.kwargs['max_retries'], 0)
+
+    def test_openai_error_uses_gemini_once_when_key_exists(self):
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': 'gemini-test'}, clear=False), \
+                patch('news.llm._openai_generate', side_effect=RuntimeError('rate limited')) as primary, \
+                patch('news.llm._gemini_generate', return_value=(
+                    valid_output(), {'tokens_in': 10, 'tokens_out': 5, 'estimated': False},
+                )) as fallback:
+            data, usage, provider, model = generate_json('system', 'user', '{}')
+        self.assertEqual(provider, 'gemini')
+        self.assertEqual(model, 'gemini-3.1-flash-lite')
+        self.assertEqual(data, VALID_OUTPUT)
+        self.assertEqual(usage['calls'], 2)
+        primary.assert_called_once()
+        fallback.assert_called_once()
+
+    def test_gemini_rest_uses_json_mime_minimal_thinking_and_usage(self):
+        http_response = MagicMock()
+        http_response.__enter__.return_value.read.return_value = json.dumps({
+            'candidates': [{'content': {'parts': [{'text': json.dumps(valid_output())}]}}],
+            'usageMetadata': {'promptTokenCount': 11, 'candidatesTokenCount': 7, 'thoughtsTokenCount': 2},
+        }).encode('utf-8')
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': 'gemini-test'}, clear=False), \
+                patch('news.llm._openai_generate', side_effect=RuntimeError('failure')), \
+                patch('news.llm.urlopen', return_value=http_response) as mocked_urlopen:
+            _data, usage, provider, _model = generate_json('system', 'user', '{}')
+        self.assertEqual(provider, 'gemini')
+        self.assertEqual((usage['tokens_in'], usage['tokens_out']), (11, 9))
+        self.assertFalse(usage['estimated'])
+        request = mocked_urlopen.call_args.args[0]
+        self.assertEqual(request.get_header('X-goog-api-key'), 'gemini-test')
+        payload = json.loads(request.data.decode('utf-8'))
+        self.assertEqual(payload['generationConfig']['responseMimeType'], 'application/json')
+        self.assertEqual(payload['generationConfig']['thinkingConfig'], {'thinkingBudget': 0})
+
+    def test_openai_error_without_fallback_key_raises(self):
+        env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': '', 'GOOGLE_API_KEY': ''}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('news.llm._openai_generate', side_effect=RuntimeError('invalid JSON')):
+            with self.assertRaises(LLMError):
+                generate_json('system', 'user', '{}')
+
+    def test_usage_is_estimated_when_provider_omits_it(self):
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'openai-test'}, clear=False), \
+                patch('news.llm._openai_generate', return_value=(
+                    valid_output(), {'tokens_in': 25, 'tokens_out': 8, 'estimated': True},
+                )):
+            _data, usage, _provider, _model = generate_json('system', 'user', '{}')
+        self.assertTrue(usage['estimated'])
+
+    def test_permanent_provider_errors_open_circuit_immediately(self):
+        for status, message in ((400, 'bad request'), (401, 'unauthorized'), (403, 'forbidden'),
+                                (404, 'missing'), (429, 'insufficient_quota')):
+            with self.subTest(status=status):
+                reset_circuit_breakers()
+                error = RuntimeError(message)
+                error.status_code = status
+                env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': '', 'GOOGLE_API_KEY': ''}
+                with patch.dict(os.environ, env, clear=False), \
+                        patch('news.llm._openai_generate', side_effect=error) as primary:
+                    with self.assertRaises(LLMError) as first:
+                        generate_json('system', 'user', '{}')
+                    with self.assertRaises(LLMError) as second:
+                        generate_json('system', 'user', '{}')
+                self.assertEqual(primary.call_count, 1)
+                self.assertEqual(first.exception.calls, 1)
+                self.assertEqual(second.exception.calls, 0)
+                self.assertTrue(second.exception.providers_disabled)
+                self.assertFalse(provider_enabled('openai'))
+
+    def test_three_transient_errors_open_circuit(self):
+        errors = []
+        for status in (500, 503, 429):
+            error = RuntimeError(f'status {status}')
+            error.status_code = status
+            errors.append(error)
+        errors.append(TimeoutError('timeout'))
+        for error in errors:
+            with self.subTest(error=error):
+                reset_circuit_breakers()
+                env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': '', 'GOOGLE_API_KEY': ''}
+                with patch.dict(os.environ, env, clear=False), \
+                        patch('news.llm._openai_generate', side_effect=error) as primary:
+                    for attempt in (1, 2, 3):
+                        with self.assertRaises(LLMError) as raised:
+                            generate_json('system', 'user', '{}')
+                        self.assertEqual(raised.exception.calls, 1)
+                        self.assertEqual(raised.exception.providers_disabled, attempt == 3)
+                    with self.assertRaises(LLMError) as blocked:
+                        generate_json('system', 'user', '{}')
+                self.assertEqual(primary.call_count, 3)
+                self.assertEqual(blocked.exception.calls, 0)
+                self.assertTrue(blocked.exception.providers_disabled)
+
+    def test_non_transient_error_breaks_transient_streak(self):
+        server_error = RuntimeError('server error')
+        server_error.status_code = 500
+        rate_limit = RuntimeError('rate limited')
+        rate_limit.status_code = 429
+        env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': '', 'GOOGLE_API_KEY': ''}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('news.llm._openai_generate', side_effect=[
+                    server_error, ValueError('invalid JSON'), server_error, rate_limit,
+                ]) as primary:
+            for _attempt in range(4):
+                with self.assertRaises(LLMError) as raised:
+                    generate_json('system', 'user', '{}')
+                self.assertFalse(raised.exception.providers_disabled)
+        self.assertEqual(primary.call_count, 4)
+        self.assertTrue(provider_enabled('openai'))
+
+    def test_gemini_quota_error_body_opens_circuit_immediately(self):
+        error = HTTPError(
+            'https://example.invalid/generate', 429, 'Too Many Requests', None,
+            BytesIO(b'{"error":{"message":"insufficient_quota"}}'),
+        )
+        env = {'OPENAI_API_KEY': '', 'GEMINI_API_KEY': 'gemini-test', 'GOOGLE_API_KEY': ''}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('news.llm._gemini_generate', side_effect=error) as fallback:
+            with self.assertRaises(LLMError) as first:
+                generate_json('system', 'user', '{}')
+            with self.assertRaises(LLMError) as second:
+                generate_json('system', 'user', '{}')
+        self.assertEqual(first.exception.calls, 1)
+        self.assertTrue(first.exception.providers_disabled)
+        self.assertEqual(second.exception.calls, 0)
+        self.assertEqual(fallback.call_count, 1)
+
+    def test_open_circuit_does_not_block_healthy_fallback(self):
+        error = RuntimeError('unauthorized')
+        error.status_code = 401
+        env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': 'gemini-test'}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('news.llm._openai_generate', side_effect=error) as primary, \
+                patch('news.llm._gemini_generate', side_effect=lambda *args: (
+                    valid_output(), {'tokens_in': 10, 'tokens_out': 5, 'estimated': False},
+                )) as fallback:
+            _data, first_usage, _provider, _model = generate_json('system', 'user', '{}')
+            first_calls = first_usage['calls']
+            _data, second_usage, _provider, _model = generate_json('system', 'user', '{}')
+            second_calls = second_usage['calls']
+        self.assertEqual((first_calls, second_calls), (2, 1))
+        self.assertEqual(primary.call_count, 1)
+        self.assertEqual(fallback.call_count, 2)
+
+    def test_key_values_and_key_like_fragments_are_redacted(self):
+        env = {'OPENAI_API_KEY': 'sk-live-secret123', 'GEMINI_API_KEY': 'AIzaSecret123'}
+        with patch.dict(os.environ, env, clear=False):
+            cleaned = redact_text(
+                'keys sk-live-secret123 AIzaSecret123 sk-other456 AIzaOther789'
+            )
+        self.assertNotIn('sk-live-secret123', cleaned)
+        self.assertNotIn('AIzaSecret123', cleaned)
+        self.assertNotIn('sk-other456', cleaned)
+        self.assertNotIn('AIzaOther789', cleaned)
+        self.assertNotRegex(cleaned, r'sk-[A-Za-z0-9]')
+        self.assertNotRegex(cleaned, r'AIza[A-Za-z0-9]')
+
+
+@override_settings(
+    BRIEFS_ENABLED=True,
+    BRIEFS_LANGUAGES='en',
+    BRIEFS_MAX_CALLS_PER_DAY=1500,
+    BRIEFS_TIME_BOX_SECONDS=480,
+)
+class BriefGeneratorTests(TestCase):
+    def setUp(self):
+        self.counter = 0
+        self.now = timezone.now()
+
+    def _cluster(self, count=3, language='en', thin=False):
+        stories = []
+        source_names = ['Reuters', 'BBC', 'AP', 'CNN', 'NPR']
+        for index in range(count):
+            self.counter += 1
+            source = source_names[index]
+            fixture = SOURCE_INPUTS[index % len(SOURCE_INPUTS)]
+            title = fixture['title'] if not thin else f'Vote {self.counter}'
+            excerpt = fixture['excerpt'] if not thin else ''
+            story = Story.objects.create(
+                source=source,
+                title=title,
+                excerpt=excerpt,
+                url=f'https://example.com/briefs/{language}/{self.counter}',
+                language=language,
+                category='world',
+                published=self.now,
+                url_hash=f'hash-{self.counter}',
+                title_fingerprint=f'fingerprint-{self.counter}',
+            )
+            stories.append(story)
+        cluster = StoryCluster.objects.create(
+            language=language,
+            representative_story=stories[0],
+            source_count=count,
+            sources=[story.source for story in stories],
+        )
+        cluster.stories.set(stories)
+        return cluster, stories
+
+    def _response(self, provider='openai'):
+        return (
+            valid_output(),
+            {'tokens_in': 100, 'tokens_out': 50, 'estimated': False, 'calls': 1},
+            provider,
+            'gpt-6-luna' if provider == 'openai' else 'gemini-3.1-flash-lite',
+        )
+
+    def _generate(self, **kwargs):
+        with patch('news.briefs.generate.generate_json', return_value=self._response()) as mocked:
+            stats = generate_briefs(**kwargs)
+        return stats, mocked
+
+    def _add_story(self, cluster, source='CNN'):
+        self.counter += 1
+        story = Story.objects.create(
+            source=source,
+            title='Officials consider implementation questions following the latest council decision',
+            excerpt=(
+                'The outlet examines practical questions about neighborhood transport, affordable '
+                'housing and the timetable while officials prepare for another meeting.'
+            ),
+            url=f'https://example.com/briefs/en/{self.counter}',
+            language='en',
+            category='world',
+            published=self.now,
+            url_hash=f'hash-{self.counter}',
+            title_fingerprint=f'fingerprint-{self.counter}',
+        )
+        cluster.stories.add(story)
+        cluster.source_count = cluster.stories.values('source').distinct().count()
+        cluster.sources = list(cluster.stories.values_list('source', flat=True))
+        cluster.save(update_fields=['source_count', 'sources'])
+        return story
+
+    def test_source_gate_and_successful_generation(self):
+        self._cluster(1)
+        self._cluster(2)
+        self._cluster(3)
+        stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 1)
+        self.assertEqual(stats['ok'], 1)
+        brief = StoryBrief.objects.get()
+        self.assertEqual(brief.status, 'ok')
+        self.assertEqual(brief.source_count, 3)
+        self.assertEqual(brief.generated_source_count, 3)
+        self.assertEqual(brief.story_links.count(), 3)
+        self.assertTrue(brief.is_indexable)
+        self.assertEqual((brief.tokens_in, brief.tokens_out), (100, 50))
+        self.assertEqual((brief.provider, brief.model), ('openai', 'gpt-6-luna'))
+        self.assertEqual(brief.prompt_version, 'v1')
+
+    def test_language_gate(self):
+        self._cluster(3, language='es')
+        stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 0)
+        self.assertEqual(StoryBrief.objects.count(), 0)
+        self.assertEqual(stats['calls'], 0)
+
+    def test_same_representative_hash_reuses_brief(self):
+        cluster, stories = self._cluster(3)
+        _stats, first = self._generate()
+        brief_id = StoryBrief.objects.get().pk
+        cluster.delete()
+        replacement = StoryCluster.objects.create(
+            language='en', representative_story=stories[0], source_count=3,
+            sources=[story.source for story in stories],
+        )
+        replacement.stories.set(stories)
+        _stats, second = self._generate()
+        self.assertEqual(second.call_count, 0)
+        self.assertEqual(StoryBrief.objects.get().pk, brief_id)
+        self.assertEqual(first.call_count, 1)
+
+    def test_jaccard_at_least_half_reuses_brief(self):
+        cluster, stories = self._cluster(3)
+        self._generate()
+        brief_id = StoryBrief.objects.get().pk
+        cluster.delete()
+        new_story = Story.objects.create(
+            source='CNN', title='A separate account examines the same developing situation',
+            excerpt='Additional reporting considers implementation, community reaction and unresolved questions.',
+            url='https://example.com/briefs/en/jaccard-new', language='en', category='world',
+            published=self.now, url_hash='jaccard-new', title_fingerprint='jaccard-new',
+        )
+        replacement = StoryCluster.objects.create(
+            language='en', representative_story=new_story, source_count=3,
+            sources=['Reuters', 'BBC', 'CNN'],
+        )
+        replacement.stories.set([stories[0], stories[1], new_story])
+        _stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 0)
+        self.assertEqual(StoryBrief.objects.count(), 1)
+        self.assertEqual(StoryBrief.objects.get().pk, brief_id)
+
+    def test_growth_of_two_regenerates(self):
+        cluster, _stories = self._cluster(3)
+        self._generate()
+        brief = StoryBrief.objects.get()
+        self._add_story(cluster, 'CNN')
+        self._add_story(cluster, 'NPR')
+        stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 1)
+        brief.refresh_from_db()
+        self.assertEqual(brief.regen_count, 1)
+        self.assertEqual(brief.generated_source_count, 5)
+        self.assertEqual(brief.source_count, 5)
+        self.assertEqual(stats['ok'], 1)
+
+    def test_failed_regen_preserves_good_brief(self):
+        cluster, _stories = self._cluster(3)
+        self._generate()
+        brief = StoryBrief.objects.get()
+        preserved = {
+            field: getattr(brief, field)
+            for field in (
+                'status', 'headline', 'summary', 'differences', 'unclear', 'slug',
+                'quality', 'is_indexable', 'provider', 'model', 'tokens_in',
+                'tokens_out', 'generated_at', 'generated_source_count', 'next_attempt_at',
+            )
+        }
+        self._add_story(cluster, 'CNN')
+        self._add_story(cluster, 'NPR')
+        with patch('news.briefs.generate.generate_json', side_effect=LLMError(
+            'regen failed with sk-secret456', calls=2,
+        )):
+            stats = generate_briefs()
+        brief.refresh_from_db()
+        self.assertEqual(stats['failed'], 1)
+        self.assertEqual(stats['calls'], 2)
+        for field, value in preserved.items():
+            self.assertEqual(getattr(brief, field), value, field)
+        self.assertEqual(brief.attempts, 2)
+        self.assertEqual(brief.regen_count, 1)
+        self.assertEqual(brief.source_count, 5)
+        self.assertNotIn('sk-secret456', brief.last_error)
+        self.assertEqual(BriefUsage.objects.get(day=timezone.now().date()).calls, 3)
+
+    def test_rejected_regen_preserves_good_brief(self):
+        cluster, _stories = self._cluster(3)
+        self._generate()
+        brief = StoryBrief.objects.get()
+        old_summary = brief.summary
+        old_quality = brief.quality
+        old_headline = brief.headline
+        self._add_story(cluster, 'CNN')
+        self._add_story(cluster, 'NPR')
+        data = valid_output()
+        data['summary'] += ' City council approves housing plan after.'
+        with patch('news.briefs.generate.generate_json', return_value=(
+            data, {'tokens_in': 10, 'tokens_out': 5, 'calls': 2}, 'gemini', 'gemini-3.1-flash-lite',
+        )):
+            stats = generate_briefs()
+        brief.refresh_from_db()
+        self.assertEqual(stats['rejected'], 1)
+        self.assertEqual(stats['calls'], 2)
+        self.assertEqual(brief.status, 'ok')
+        self.assertEqual(brief.summary, old_summary)
+        self.assertEqual(brief.quality, old_quality)
+        self.assertEqual(brief.headline, old_headline)
+        self.assertTrue(brief.is_indexable)
+        self.assertEqual(brief.generated_source_count, 3)
+        self.assertEqual(brief.regen_count, 1)
+        self.assertIn('copied_shingle', brief.last_error)
+
+    def test_regen_cap_is_respected(self):
+        cluster, _stories = self._cluster(3)
+        self._generate()
+        brief = StoryBrief.objects.get()
+        brief.regen_count = 2
+        brief.save(update_fields=['regen_count'])
+        self._add_story(cluster, 'CNN')
+        self._add_story(cluster, 'NPR')
+        _stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 0)
+        brief.refresh_from_db()
+        self.assertEqual(brief.regen_count, 2)
+        self.assertEqual(brief.source_count, 5)
+
+    def test_merge_adds_sources_without_ai_call(self):
+        cluster, _stories = self._cluster(3)
+        self._generate()
+        brief = StoryBrief.objects.get()
+        self._add_story(cluster, 'CNN')
+        _stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 0)
+        brief.refresh_from_db()
+        self.assertEqual(brief.source_count, 4)
+        self.assertEqual(len(brief.sources), 4)
+        self.assertEqual(brief.story_links.count(), 4)
+        self.assertEqual(brief.generated_source_count, 3)
+
+    def test_thin_input_is_skipped(self):
+        self._cluster(3, thin=True)
+        _stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 0)
+        self.assertFalse(StoryBrief.objects.exists())
+
+    def test_invalid_json_marks_failed_and_schedules_retry(self):
+        self._cluster(3)
+        env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': '', 'GOOGLE_API_KEY': ''}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('news.llm._openai_generate', side_effect=json.JSONDecodeError('invalid', 'x', 0)):
+            generate_briefs()
+        brief = StoryBrief.objects.get()
+        self.assertEqual(brief.status, 'failed')
+        self.assertEqual(brief.attempts, 1)
+        self.assertIsNotNone(brief.next_attempt_at)
+        self.assertGreater(brief.next_attempt_at, timezone.now())
+
+    def test_gemini_provider_is_recorded(self):
+        self._cluster(3)
+        with patch('news.briefs.generate.generate_json', return_value=self._response('gemini')):
+            stats = generate_briefs()
+        brief = StoryBrief.objects.get()
+        self.assertEqual(brief.provider, 'gemini')
+        self.assertEqual(brief.model, 'gemini-3.1-flash-lite')
+        self.assertEqual(stats['provider_fallback'], 1)
+
+    @override_settings(BRIEFS_MAX_CALLS_PER_RUN=12, BRIEFS_MAX_CALLS_PER_DAY=12)
+    def test_fallback_requests_count_toward_run_and_daily_caps(self):
+        for _index in range(6):
+            self._cluster(3)
+        env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': 'gemini-test'}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('news.llm._openai_generate', side_effect=RuntimeError('invalid JSON')) as primary, \
+                patch('news.llm._gemini_generate', side_effect=lambda *args: (
+                    valid_output(), {'tokens_in': 10, 'tokens_out': 5, 'estimated': False},
+                )) as fallback:
+            stats = generate_briefs()
+        self.assertEqual(primary.call_count, 6)
+        self.assertEqual(fallback.call_count, 6)
+        self.assertEqual(stats['calls'], 12)
+        self.assertEqual(stats['ok'], 6)
+        self.assertEqual((stats['tokens_in'], stats['tokens_out']), (60, 30))
+        usage = BriefUsage.objects.get(day=timezone.now().date())
+        self.assertEqual(usage.calls, 12)
+        self.assertEqual((usage.tokens_in, usage.tokens_out), (60, 30))
+        self.assertEqual(StoryBrief.objects.filter(status='ok', attempts=1).count(), 6)
+
+    @override_settings(BRIEFS_MAX_CALLS_PER_RUN=1)
+    def test_less_than_two_request_budget_leaves_pending_without_attempt(self):
+        self._cluster(3)
+        stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 0)
+        self.assertEqual(stats['calls'], 0)
+        brief = StoryBrief.objects.get()
+        self.assertEqual(brief.status, 'pending')
+        self.assertEqual(brief.attempts, 0)
+        self.assertFalse(BriefUsage.objects.exists())
+
+    def test_openai_failure_without_fallback_is_retried_later(self):
+        self._cluster(3)
+        env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': '', 'GOOGLE_API_KEY': ''}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('news.llm._openai_generate', side_effect=RuntimeError('temporary failure')) as primary:
+            generate_briefs()
+            brief = StoryBrief.objects.get()
+            self.assertEqual(brief.status, 'failed')
+            self.assertEqual(brief.attempts, 1)
+            StoryBrief.objects.filter(pk=brief.pk).update(next_attempt_at=timezone.now() - timedelta(minutes=1))
+            generate_briefs()
+        self.assertEqual(primary.call_count, 2)
+        brief.refresh_from_db()
+        self.assertEqual(brief.attempts, 2)
+
+    @override_settings(BRIEFS_MAX_CALLS_PER_RUN=4)
+    def test_open_circuits_leave_later_briefs_pending_without_attempts(self):
+        for _index in range(3):
+            self._cluster(3)
+        error = RuntimeError('unauthorized')
+        error.status_code = 401
+        env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': '', 'GOOGLE_API_KEY': ''}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('news.llm._openai_generate', side_effect=error) as primary:
+            stats = generate_briefs()
+        self.assertGreaterEqual(primary.call_count, 1)
+        self.assertLessEqual(primary.call_count, 2)
+        self.assertEqual(stats['calls'], primary.call_count)
+        untouched = StoryBrief.objects.order_by('id').last()
+        self.assertEqual(untouched.status, 'pending')
+        self.assertEqual(untouched.attempts, 0)
+        self.assertEqual(BriefUsage.objects.get(day=timezone.now().date()).calls, primary.call_count)
+
+    def test_max_three_attempts_stops_retries(self):
+        self._cluster(3)
+        with patch('news.briefs.generate.generate_json', side_effect=LLMError('failure')):
+            generate_briefs()
+        brief = StoryBrief.objects.get()
+        StoryBrief.objects.filter(pk=brief.pk).update(attempts=3, next_attempt_at=timezone.now() - timedelta(minutes=1))
+        with patch('news.briefs.generate.generate_json') as mocked:
+            generate_briefs()
+        self.assertEqual(mocked.call_count, 0)
+        brief.refresh_from_db()
+        self.assertEqual(brief.attempts, 3)
+
+    @override_settings(BRIEFS_MAX_CALLS_PER_RUN=2)
+    def test_per_run_cap_leaves_leftovers_pending(self):
+        self._cluster(3)
+        self._cluster(3)
+        stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 1)
+        self.assertEqual(stats['calls'], 1)
+        self.assertEqual(StoryBrief.objects.filter(status='ok').count(), 1)
+        self.assertEqual(StoryBrief.objects.filter(status='pending').count(), 1)
+
+    @override_settings(BRIEFS_MAX_CALLS_PER_DAY=1)
+    def test_daily_cap_leaves_leftovers_pending(self):
+        BriefUsage.objects.create(day=timezone.now().date(), calls=1)
+        self._cluster(3)
+        _stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 0)
+        self.assertEqual(StoryBrief.objects.filter(status='pending').count(), 1)
+
+    def test_time_box_stops_calls_and_leaves_pending(self):
+        self._cluster(3)
+        self._cluster(3)
+        stats, mocked = self._generate(time_box=0)
+        self.assertEqual(mocked.call_count, 0)
+        self.assertEqual(stats['calls'], 0)
+        self.assertEqual(StoryBrief.objects.filter(status='pending').count(), 2)
+
+    @override_settings(BRIEFS_ENABLED=False)
+    def test_disabled_generator_makes_no_ai_calls(self):
+        self._cluster(3)
+        _stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 0)
+        self.assertFalse(StoryBrief.objects.exists())
+
+    def test_sources_snapshot_never_contains_excerpt(self):
+        self._cluster(3)
+        self._generate()
+        brief = StoryBrief.objects.get()
+        serialized = json.dumps(brief.sources)
+        for source in SOURCE_INPUTS:
+            self.assertNotIn(source['excerpt'], serialized)
+        for snapshot in brief.sources:
+            self.assertEqual(
+                set(snapshot),
+                {'source', 'bias_label', 'title', 'url', 'published', 'url_hash'},
+            )
+
+    def test_dry_run_prints_estimates_and_makes_no_network_or_writes(self):
+        self._cluster(3)
+        output = StringIO()
+        with patch('news.briefs.generate.generate_json') as mocked:
+            call_command('generate_briefs', '--dry-run', stdout=output)
+        self.assertEqual(mocked.call_count, 0)
+        self.assertFalse(StoryBrief.objects.exists())
+        text = output.getvalue()
+        self.assertIn('planned_calls=1', text)
+        self.assertIn('estimated_input_tokens=', text)
+        self.assertIn('briefs: ok=0', text)
+
+    def test_dry_run_with_two_new_clusters_plans_both(self):
+        self._cluster(3)
+        self._cluster(3)
+        output = StringIO()
+        with patch('news.briefs.generate.generate_json') as mocked:
+            call_command('generate_briefs', '--dry-run', stdout=output)
+        self.assertEqual(mocked.call_count, 0)
+        self.assertIn('planned_calls=2', output.getvalue())
+        self.assertFalse(StoryBrief.objects.exists())
+        self.assertFalse(BriefUsage.objects.exists())
+
+    def test_dry_run_with_existing_and_new_cluster(self):
+        self._cluster(3)
+        self._generate()
+        self._cluster(3)
+        output = StringIO()
+        with patch('news.briefs.generate.generate_json') as mocked:
+            call_command('generate_briefs', '--dry-run', stdout=output)
+        self.assertEqual(mocked.call_count, 0)
+        self.assertIn('planned_calls=1', output.getvalue())
+        self.assertEqual(StoryBrief.objects.count(), 1)
+        self.assertEqual(StoryBrief.objects.get().status, 'ok')
+
+    def test_command_exception_does_not_escape_or_log_keys(self):
+        output = StringIO()
+        with self.assertLogs('news.management.commands.generate_briefs', level='ERROR') as logs:
+            with patch(
+                'news.management.commands.generate_briefs.generate_briefs',
+                side_effect=RuntimeError('boom sk-secret456 AIzaSecret789'),
+            ):
+                call_command('generate_briefs', stdout=output)
+        self.assertIn('briefs: ok=0 failed=0 rejected=0', output.getvalue())
+        logged = '\n'.join(logs.output)
+        self.assertNotIn('sk-secret456', logged)
+        self.assertNotIn('AIzaSecret789', logged)
+
+    def test_dry_run_does_not_merge_sources_or_links_for_existing_brief(self):
+        cluster, _stories = self._cluster(3)
+        self._generate()
+        brief = StoryBrief.objects.get()
+        original_updated_at = brief.updated_at
+        self._add_story(cluster, 'CNN')
+        output = StringIO()
+        with patch('news.briefs.generate.generate_json') as mocked:
+            call_command('generate_briefs', '--dry-run', stdout=output)
+        self.assertEqual(mocked.call_count, 0)
+        brief.refresh_from_db()
+        self.assertEqual(brief.source_count, 3)
+        self.assertEqual(len(brief.sources), 3)
+        self.assertEqual(brief.story_links.count(), 3)
+        self.assertEqual(brief.updated_at, original_updated_at)
+
+    def test_rejected_copied_output_is_not_stored_on_brief(self):
+        self._cluster(3)
+        data = valid_output()
+        data['summary'] += ' City council approves housing plan after.'
+        with patch('news.briefs.generate.generate_json', return_value=(
+            data, {'tokens_in': 10, 'tokens_out': 5, 'estimated': False}, 'openai', 'gpt-6-luna',
+        )):
+            stats = generate_briefs()
+        brief = StoryBrief.objects.get()
+        self.assertEqual(stats['rejected'], 1)
+        self.assertEqual(brief.status, 'rejected')
+        self.assertEqual(brief.headline, '')
+        self.assertEqual(brief.summary, '')
+        self.assertIn('copied_shingle', brief.quality['reasons'])
+
+    def test_retry_window_rollover_resets_sparse_attempt_count(self):
+        self._cluster(3)
+        with patch('news.briefs.generate.generate_json', side_effect=LLMError('failure')):
+            generate_briefs()
+        brief = StoryBrief.objects.get()
+        StoryBrief.objects.filter(pk=brief.pk).update(
+            generated_at=timezone.now() - timedelta(hours=25),
+            next_attempt_at=timezone.now() - timedelta(minutes=1),
+        )
+        _stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 1)
+        brief.refresh_from_db()
+        self.assertEqual(brief.status, 'ok')
+        self.assertEqual(brief.attempts, 1)
+
+    @override_settings(BRIEFS_MAX_CALLS_PER_DAY=3)
+    def test_daily_cap_leaves_new_brief_pending_when_retry_uses_budget(self):
+        self._cluster(3)
+        with patch('news.briefs.generate.generate_json', side_effect=LLMError('failure')):
+            generate_briefs()
+        retry = StoryBrief.objects.get()
+        StoryBrief.objects.filter(pk=retry.pk).update(
+            attempts=0,
+            generated_at=timezone.now() - timedelta(days=1),
+            next_attempt_at=timezone.now() - timedelta(minutes=1),
+        )
+        BriefUsage.objects.all().update(day=(timezone.now() - timedelta(days=1)).date())
+        BriefUsage.objects.create(day=timezone.now().date(), calls=1)
+        self._cluster(3)
+        stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 1)
+        self.assertEqual(stats['calls'], 1)
+        retry.refresh_from_db()
+        self.assertEqual(retry.attempts, 1)
+        self.assertEqual(retry.status, 'ok')
+        self.assertEqual(StoryBrief.objects.filter(status='pending').count(), 1)
+
+    def test_cross_midnight_does_not_reset_rolling_attempt_cap(self):
+        self._cluster(3)
+        fixed_now = timezone.now().replace(hour=0, minute=30, second=0, microsecond=0)
+        previous_day = fixed_now.replace(hour=0, minute=0) - timedelta(minutes=5)
+        with patch('news.briefs.generate.timezone.now', return_value=fixed_now):
+            with patch('news.briefs.generate.generate_json', side_effect=LLMError('failure')):
+                generate_briefs()
+            brief = StoryBrief.objects.get()
+            StoryBrief.objects.filter(pk=brief.pk).update(
+                attempts=2,
+                generated_at=previous_day,
+                next_attempt_at=fixed_now - timedelta(minutes=1),
+            )
+            with patch('news.briefs.generate.generate_json', side_effect=LLMError('failure')) as third_attempt:
+                generate_briefs()
+            self.assertEqual(third_attempt.call_count, 1)
+            StoryBrief.objects.filter(pk=brief.pk).update(next_attempt_at=fixed_now - timedelta(minutes=1))
+            with patch('news.briefs.generate.generate_json') as blocked_attempt:
+                generate_briefs()
+            self.assertEqual(blocked_attempt.call_count, 0)
+        brief.refresh_from_db()
+        self.assertEqual(brief.attempts, 3)
+
+    def test_time_box_stops_later_batches(self):
+        for _index in range(5):
+            self._cluster(3)
+        ticks = iter([0.0, 0.0, 0.05, 0.06, 0.07, 0.08, 1.0])
+        with patch('news.briefs.generate.time.monotonic', side_effect=lambda: next(ticks)):
+            stats, mocked = self._generate(time_box=0.5)
+        self.assertEqual(mocked.call_count, 4)
+        self.assertEqual(stats['calls'], 4)
+        self.assertEqual(StoryBrief.objects.filter(status='pending').count(), 1)
+
+    def test_overlapping_clusters_are_coalesced_before_regeneration(self):
+        original, stories = self._cluster(3)
+        self._generate()
+        new_stories = []
+        for source in ('CNN', 'NPR'):
+            self.counter += 1
+            story = Story.objects.create(
+                source=source,
+                title=f'{source} examines another aspect of the developing council decision',
+                excerpt='Additional reporting considers implementation, transport and unresolved funding questions.',
+                url=f'https://example.com/briefs/en/{self.counter}', language='en', category='world',
+                published=self.now, url_hash=f'hash-{self.counter}',
+                title_fingerprint=f'fingerprint-{self.counter}',
+            )
+            new_stories.append(story)
+        first = StoryCluster.objects.create(
+            language='en', representative_story=stories[0], source_count=4,
+            sources=['Reuters', 'BBC', 'AP', 'CNN'],
+        )
+        first.stories.set([*stories, new_stories[0]])
+        second = StoryCluster.objects.create(
+            language='en', representative_story=stories[0], source_count=5,
+            sources=['Reuters', 'BBC', 'AP', 'CNN', 'NPR'],
+        )
+        second.stories.set([*stories, *new_stories])
+        self.assertEqual(StoryCluster.objects.count(), 3)
+        _stats, mocked = self._generate()
+        self.assertEqual(mocked.call_count, 1)
+        prompt = mocked.call_args.args[1]
+        self.assertIn(new_stories[0].title, prompt)
+        self.assertIn(new_stories[1].title, prompt)
+        brief = StoryBrief.objects.get()
+        self.assertEqual(brief.regen_count, 1)
+        self.assertEqual(brief.generated_source_count, 5)
+        self.assertEqual(brief.source_count, 5)
+        self.assertEqual(original.stories.count(), 3)
+
+    def test_quality_exception_marks_only_that_brief_failed(self):
+        self._cluster(3)
+        with patch('news.briefs.generate.generate_json', return_value=self._response()), \
+                patch('news.briefs.generate.check_quality', side_effect=RuntimeError('bad quality input')):
+            stats = generate_briefs()
+        brief = StoryBrief.objects.get()
+        self.assertEqual(stats['failed'], 1)
+        self.assertEqual(brief.status, 'failed')
+        self.assertEqual(brief.attempts, 1)
+
+    def test_retention_deletes_only_expired_rows(self):
+        now = timezone.now()
+        old_ok = StoryBrief.objects.create(language='en', status='ok', first_seen=now - timedelta(days=181))
+        recent_ok = StoryBrief.objects.create(language='en', status='ok', first_seen=now - timedelta(days=20))
+        old_failed = StoryBrief.objects.create(language='en', status='failed', first_seen=now - timedelta(days=8))
+        old_pending = StoryBrief.objects.create(language='en', status='pending', first_seen=now - timedelta(days=8))
+        recent_rejected = StoryBrief.objects.create(language='en', status='rejected', first_seen=now - timedelta(days=2))
+        apply_retention(now)
+        remaining = set(StoryBrief.objects.values_list('pk', flat=True))
+        self.assertEqual(remaining, {recent_ok.pk, recent_rejected.pk})
+        self.assertNotIn(old_ok.pk, remaining)
+        self.assertNotIn(old_failed.pk, remaining)
+        self.assertNotIn(old_pending.pk, remaining)

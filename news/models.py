@@ -5,6 +5,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
+from django.utils import timezone
 
 
 # Pre-compile regex patterns for excerpt cleaning
@@ -242,6 +243,86 @@ class StoryCluster(models.Model):
 
     def __str__(self):
         return f"{self.source_count} sources: {self.representative_story.title[:50]}"
+
+
+class StoryBrief(models.Model):
+    """Persistent, AI-generated brief with an independent source snapshot."""
+
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('ok', 'OK'),
+        ('failed', 'Failed'),
+        ('rejected', 'Rejected'),
+    ]
+
+    slug = models.SlugField(max_length=160, blank=True)
+    language = models.CharField(max_length=5, db_index=True)
+    headline = models.CharField(max_length=110, blank=True)
+    summary = models.TextField(blank=True)
+    differences = models.JSONField(default=list, blank=True)
+    unclear = models.TextField(blank=True)
+    category = models.CharField(max_length=20, choices=Story.CATEGORY_CHOICES, default='world')
+    sources = models.JSONField(default=list, blank=True)
+    source_count = models.PositiveIntegerField(default=0)
+    first_seen = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+    generated_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    generated_source_count = models.PositiveIntegerField(default=0)
+    regen_count = models.PositiveSmallIntegerField(default=0)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pending', db_index=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True)
+    quality = models.JSONField(default=dict, blank=True)
+    model = models.CharField(max_length=128, blank=True)
+    provider = models.CharField(max_length=32, blank=True)
+    prompt_version = models.CharField(max_length=20, default='v1')
+    tokens_in = models.PositiveIntegerField(default=0)
+    tokens_out = models.PositiveIntegerField(default=0)
+    is_indexable = models.BooleanField(default=False, db_index=True)
+
+    class Meta:
+        ordering = ['-first_seen']
+        indexes = [
+            models.Index(fields=['language', 'first_seen']),
+        ]
+
+    def __str__(self):
+        return self.headline or f'Pending brief {self.pk}'
+
+
+class StoryBriefLink(models.Model):
+    """Stable story hashes for matching briefs to short-lived clusters."""
+
+    brief = models.ForeignKey(StoryBrief, on_delete=models.CASCADE, related_name='story_links')
+    url_hash = models.CharField(max_length=64, db_index=True)
+    story_id = models.BigIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['brief', 'url_hash'],
+                name='news_storybrieflink_brief_hash_uniq',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.brief_id}:{self.url_hash}'
+
+
+class BriefUsage(models.Model):
+    """Actual provider requests and token usage for a UTC day."""
+
+    day = models.DateField(unique=True)
+    calls = models.PositiveIntegerField(default=0)
+    tokens_in = models.PositiveIntegerField(default=0)
+    tokens_out = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['-day']
+
+    def __str__(self):
+        return f'{self.day}: {self.calls} provider calls'
 
 
 class AnalyticsEvent(models.Model):

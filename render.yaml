@@ -98,7 +98,7 @@ services:
     plan: starter
     region: ohio
     buildCommand: pip install -r requirements.txt
-    startCommand: python manage.py build_clusters
+    startCommand: python manage.py build_clusters && python manage.py generate_briefs
     schedule: "0 * * * *"  # Every hour at minute 0
     buildFilter:
       paths:
@@ -124,6 +124,12 @@ services:
           type: web
           name: 24hourwire
           envVarKey: ALLOWED_HOSTS
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: BRIEFS_ENABLED
+        value: "false"
 
   # Cron job for generating poll candidates
   - type: cron
