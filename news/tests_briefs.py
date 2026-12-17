@@ -258,10 +258,43 @@ class LLMClientTests(SimpleTestCase):
         self.assertEqual(usage['calls'], 1)
         kwargs = client.chat.completions.create.call_args.kwargs
         self.assertEqual(kwargs['response_format'], {'type': 'json_object'})
-        self.assertEqual(kwargs['temperature'], 0.3)
+        self.assertNotIn('temperature', kwargs)
+        self.assertNotIn('top_p', kwargs)
+        self.assertNotIn('top_logprobs', kwargs)
         self.assertEqual(kwargs['max_completion_tokens'], 600)
         self.assertNotIn('max_tokens', kwargs)
         self.assertEqual(openai_class.call_args.kwargs['max_retries'], 0)
+
+    def test_openai_http_error_logs_redacted_status_model_and_body(self):
+        error = RuntimeError('Bad Request')
+        error.status_code = 400
+        error.body = {
+            'message': 'Unsupported parameter temperature; do not echo sk-bodysecret456',
+        }
+        env = {
+            'OPENAI_API_KEY': 'sk-openaitest123',
+            'GEMINI_API_KEY': '',
+            'GOOGLE_API_KEY': '',
+            'BRIEFS_OPENAI_MODEL': 'gpt-6-luna',
+        }
+        client = MagicMock()
+        client.chat.completions.create.side_effect = error
+        with patch.dict(os.environ, env, clear=False), \
+                patch('openai.OpenAI', return_value=client):
+            with self.assertLogs('news.llm', level='WARNING') as logs:
+                with self.assertRaises(LLMError):
+                    generate_json('system', 'user', '{}')
+
+        client.chat.completions.create.assert_called_once()
+        self.assertEqual(len(logs.output), 1)
+        logged = logs.output[0]
+        self.assertIn('provider=openai', logged)
+        self.assertIn('status=400', logged)
+        self.assertIn('model=gpt-6-luna', logged)
+        self.assertIn('Unsupported parameter temperature', logged)
+        self.assertIn('[redacted]', logged)
+        self.assertNotIn('sk-bodysecret456', logged)
+        self.assertNotIn('sk-openaitest123', logged)
 
     def test_openai_error_uses_gemini_once_when_key_exists(self):
         with patch.dict(os.environ, {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': 'gemini-test'}, clear=False), \
@@ -685,7 +718,9 @@ class BriefGeneratorTests(TestCase):
         env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': '', 'GOOGLE_API_KEY': ''}
         with patch.dict(os.environ, env, clear=False), \
                 patch('news.llm._openai_generate', side_effect=json.JSONDecodeError('invalid', 'x', 0)):
-            generate_briefs()
+            with self.assertLogs('news.briefs.generate', level='ERROR') as logs:
+                generate_briefs()
+        self.assertIn('OpenAI: invalid', '\n'.join(logs.output))
         brief = StoryBrief.objects.get()
         self.assertEqual(brief.status, 'failed')
         self.assertEqual(brief.attempts, 1)

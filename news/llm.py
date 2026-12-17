@@ -1,6 +1,7 @@
 """Small provider-neutral JSON client used by the brief generator."""
 
 import json
+import logging
 import os
 import re
 import threading
@@ -14,6 +15,7 @@ DEFAULT_GEMINI_MODEL = 'gemini-3.1-flash-lite'
 TRANSIENT_ERROR_THRESHOLD = 3
 PROVIDERS = ('openai', 'gemini')
 
+logger = logging.getLogger(__name__)
 _CIRCUIT_LOCK = threading.Lock()
 _CIRCUIT_STATE = {
     provider: {'disabled': False, 'consecutive_errors': 0}
@@ -94,18 +96,36 @@ def _record_success(provider):
         _CIRCUIT_STATE[provider]['consecutive_errors'] = 0
 
 
-def _record_error(provider, exc):
-    status = _status_code(exc)
-    message = str(exc).lower()
-    read_error = getattr(exc, 'read', None)
-    if callable(read_error):
+def _error_body(exc):
+    body = getattr(exc, 'body', None)
+    response = getattr(exc, 'response', None)
+    if body is None and response is not None:
         try:
-            body = read_error()
-            if isinstance(body, bytes):
-                body = body.decode('utf-8', errors='replace')
-            message += f' {body or ""}'.lower()
+            body = response.text
         except Exception:
             pass
+    if body is None:
+        read_error = getattr(exc, 'read', None)
+        if callable(read_error):
+            try:
+                body = read_error()
+            except Exception:
+                pass
+    if body is None:
+        body = str(exc) or exc.__class__.__name__
+    if isinstance(body, bytes):
+        return body.decode('utf-8', errors='replace')
+    if not isinstance(body, str):
+        try:
+            return json.dumps(body)
+        except (TypeError, ValueError):
+            return str(body)
+    return body
+
+
+def _record_error(provider, exc, body):
+    status = _status_code(exc)
+    message = f'{exc} {body}'.lower()
     permanent = (
         status in {400, 401, 403, 404}
         or (status == 429 and 'insufficient_quota' in message)
@@ -183,7 +203,6 @@ def _openai_generate(api_key, system, user, max_tokens, timeout, model):
             {'role': 'system', 'content': system},
             {'role': 'user', 'content': user},
         ],
-        temperature=0.3,
         max_completion_tokens=max_tokens,
         response_format={'type': 'json_object'},
         timeout=timeout,
@@ -251,6 +270,17 @@ def _error_message(exc, keys):
     return redact_text(str(exc) or exc.__class__.__name__, keys)
 
 
+def _log_http_error(provider, model, exc, body, keys):
+    status = _status_code(exc)
+    if status is None or 200 <= status <= 299:
+        return
+    safe_body = ' '.join(redact_text(body, keys)[:500].splitlines())
+    logger.warning(
+        'LLM provider HTTP error provider=%s status=%s model=%s body=%s',
+        provider, status, model, safe_body,
+    )
+
+
 def generate_json(system, user, schema_hint, max_tokens=600, timeout=30):
     """Return ``(data, usage, provider, model)`` using OpenAI then Gemini.
 
@@ -282,7 +312,9 @@ def generate_json(system, user, schema_hint, max_tokens=600, timeout=30):
             usage['calls'] = calls
             return data, usage, 'openai', openai_model
         except Exception as exc:
-            _record_error('openai', exc)
+            body = _error_body(exc)
+            _log_http_error('openai', openai_model, exc, body, [openai_key, gemini_key])
+            _record_error('openai', exc, body)
             errors.append(f'OpenAI: {_error_message(exc, [openai_key, gemini_key])}')
     elif openai_key and not provider_enabled('openai'):
         errors.append('OpenAI: circuit breaker is open')
@@ -302,7 +334,9 @@ def generate_json(system, user, schema_hint, max_tokens=600, timeout=30):
             usage['calls'] = calls
             return data, usage, 'gemini', gemini_model
         except Exception as exc:
-            _record_error('gemini', exc)
+            body = _error_body(exc)
+            _log_http_error('gemini', gemini_model, exc, body, [openai_key, gemini_key])
+            _record_error('gemini', exc, body)
             errors.append(f'Gemini: {_error_message(exc, [openai_key, gemini_key])}')
     elif gemini_key and not provider_enabled('gemini'):
         errors.append('Gemini fallback skipped: circuit breaker is open')
