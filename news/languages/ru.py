@@ -381,6 +381,7 @@ UI_STRINGS = {
     'footer_terms': 'Условия',
     'footer_privacy': 'Конфиденциальность',
     'footer_about': 'О нас',
+    'footer_how_briefs_work': 'Как работают брифы',
     # Header translations
     'logo_tagline': 'Новости с разных сторон',
     'search_placeholder': 'Поиск новостей...',

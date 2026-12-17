@@ -382,6 +382,7 @@ UI_STRINGS = {
     'footer_terms': '이용약관',
     'footer_privacy': '개인정보',
     'footer_about': '소개',
+    'footer_how_briefs_work': '브리프 작동 방식',
     # Header translations
     'logo_tagline': '다양한 관점에서 보는 뉴스',
     'search_placeholder': '뉴스 검색...',

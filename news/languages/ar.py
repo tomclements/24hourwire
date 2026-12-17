@@ -397,6 +397,7 @@ UI_STRINGS = {
     'footer_terms': 'الشروط',
     'footer_privacy': 'الخصوصية',
     'footer_about': 'حول',
+    'footer_how_briefs_work': 'كيف تعمل الملخصات',
     # Header translations
     'logo_tagline': 'أخبار من منظور مختلف',
     'search_placeholder': 'البحث في الأخبار...',

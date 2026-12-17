@@ -394,6 +394,7 @@ UI_STRINGS = {
     'footer_terms': 'Termini',
     'footer_privacy': 'Privacy',
     'footer_about': 'Chi siamo',
+    'footer_how_briefs_work': 'Come funzionano i brief',
     # Header translations
     'logo_tagline': 'Notizie da diverse prospettive',
     'search_placeholder': 'Cerca notizie...',
