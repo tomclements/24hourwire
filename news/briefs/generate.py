@@ -299,9 +299,11 @@ def _run_task(task, timeout=30):
         quality = check_quality(data, task.stories, language=task.language)
     except Exception as exc:
         calls = getattr(exc, 'calls', calls or 1)
+        error = _safe_error(exc)
+        logger.error('Brief generation failed for cluster=%s: %s', task.cluster_id, error)
         return {
             'task': task,
-            'error': _safe_error(exc),
+            'error': error,
             'usage': getattr(exc, 'usage', usage) or {},
             'calls': calls,
             'circuit_open': getattr(exc, 'providers_disabled', False),
