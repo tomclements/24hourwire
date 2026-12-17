@@ -178,7 +178,7 @@ class GunicornConfigTests(TestCase):
         self.assertEqual(config["threads"], 8)
         self.assertEqual(config["max_requests"], 1000)
         self.assertEqual(config["max_requests_jitter"], 100)
-        self.assertEqual(config["timeout"], 120)
+        self.assertEqual(config["timeout"], 30)
         self.assertEqual(config["graceful_timeout"], 30)
         self.assertEqual(config["keepalive"], 5)
 

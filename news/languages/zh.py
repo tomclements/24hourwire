@@ -349,6 +349,7 @@ UI_STRINGS = {
     'footer_terms': '条款',
     'footer_privacy': '隐私',
     'footer_about': '关于',
+    'footer_how_briefs_work': '简报如何运作',
     # Header translations
     'logo_tagline': '多角度新闻',
     'search_placeholder': '搜索新闻...',

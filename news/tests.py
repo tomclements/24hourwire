@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 import inspect
 from io import StringIO
 from unittest.mock import patch, MagicMock
-from django.test import TestCase, Client, RequestFactory
+from django.test import TestCase, Client, RequestFactory, override_settings
 from django.utils import timezone
 from django.urls import reverse
 from django.db import IntegrityError, transaction, DataError
@@ -2035,6 +2035,7 @@ class HomeRecommendationMixTests(TestCase):
         self.assertEqual(len(data['products']), 0)
 
 
+@override_settings(THROTTLE_REQUESTS_PER_MINUTE=0)  # this test makes 40 rapid requests from one IP
 class SeasonalProductTests(TestCase):
     """Tests for the single seasonal product list used across all tabs."""
 
@@ -3087,28 +3088,30 @@ class PreferredLanguagePersistenceTests(TestCase):
         self.assertContains(response, '/topic/home-card-topic/?lang=de')
 
 
-    def test_about_uses_preferred_lang_cookie_over_accept_language(self):
-        """Cookie preferred_lang must drive About body, not Accept-Language alone."""
+    def test_about_uses_english_with_preferred_lang_cookie(self):
+        """About legal copy stays English when preferred_lang=es."""
         self.client.cookies['preferred_lang'] = 'es'
         response = self.client.get('/about/', HTTP_ACCEPT_LANGUAGE='en')
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'Acerca de 24HourWire')
-        self.assertNotContains(response, 'About 24HourWire')
+        self.assertContains(response, 'About 24HourWire')
+        self.assertContains(response, '24HourWire is an independent news comparison site.')
+        self.assertNotContains(response, 'Acerca de 24HourWire')
 
-    def test_about_cache_key_matches_preferred_lang_content(self):
-        """Regression: preferred_lang=es + Accept en must not cache English under .es."""
+    def test_about_cache_key_serves_consistent_english_content(self):
+        """The .es cache key must serve the same English About legal copy."""
         from django.core.cache import cache
         cache.clear()
         self.client.cookies['preferred_lang'] = 'es'
         first = self.client.get('/about/', HTTP_ACCEPT_LANGUAGE='en')
         self.assertEqual(first.status_code, 200)
-        self.assertContains(first, 'Acerca de 24HourWire')
-        # Fresh client, Accept=es only: same LANGUAGE_CODE=.es cache key must be Spanish.
+        self.assertContains(first, 'About 24HourWire')
+        # Fresh client, Accept=es only: the same cache key serves English too.
         other = self.client_class()
         second = other.get('/about/', HTTP_ACCEPT_LANGUAGE='es')
         self.assertEqual(second.status_code, 200)
-        self.assertContains(second, 'Acerca de 24HourWire')
-        self.assertNotContains(second, 'About 24HourWire')
+        self.assertContains(second, 'About 24HourWire')
+        self.assertContains(second, '24HourWire is an independent news comparison site.')
+        self.assertNotContains(second, 'Acerca de 24HourWire')
 
     def test_site_globals_honors_preferred_lang_cookie(self):
         """Chrome context follows preferred_lang even when Accept-Language differs."""

@@ -371,6 +371,7 @@ UI_STRINGS = {
     'footer_terms': '利用規約',
     'footer_privacy': 'プライバシー',
     'footer_about': 'について',
+    'footer_how_briefs_work': 'ブリーフの仕組み',
     # Header translations
     'logo_tagline': '多角的な視点からのニュース',
     'search_placeholder': 'ニュースを検索...',

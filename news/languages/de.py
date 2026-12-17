@@ -451,6 +451,7 @@ UI_STRINGS = {
     'footer_terms': 'Bedingungen',
     'footer_privacy': 'Datenschutz',
     'footer_about': 'Über uns',
+    'footer_how_briefs_work': 'So funktionieren Briefs',
     # Header translations
     'logo_tagline': 'News aus verschiedenen Perspektiven',
     'search_placeholder': 'Nachrichten suchen...',

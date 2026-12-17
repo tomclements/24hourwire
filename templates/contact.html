@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+{% load static %}
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Contact 24HourWire</title>
+    <meta name="description" content="How to reach 24HourWire for corrections, publisher requests, privacy questions and general feedback.">
+    <link rel="icon" type="image/jpeg" href="{% static 'news/images/logo.jpg' %}">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --primary: #0A2540;
+            --text-primary: #1a1a1a;
+            --text-secondary: #4a5568;
+            --bg-primary: #ffffff;
+            --bg-secondary: #f7fafc;
+            --border: #e2e8f0;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            line-height: 1.7;
+            color: var(--text-primary);
+            background: var(--bg-primary);
+        }
+
+        header {
+            background: var(--bg-secondary);
+            border-bottom: 1px solid var(--border);
+            padding: 20px 24px;
+        }
+
+        .header-content {
+            max-width: 800px;
+            margin: 0 auto;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .header-content img {
+            width: 40px;
+            height: 40px;
+            border-radius: 8px;
+        }
+
+        .header-content h1 {
+            font-size: 1.25rem;
+            color: var(--primary);
+        }
+
+        .back-link {
+            margin-left: auto;
+            color: #0066cc;
+            text-decoration: none;
+            font-size: 0.9rem;
+        }
+
+        .back-link:hover {
+            text-decoration: underline;
+        }
+
+        main {
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 40px 24px;
+        }
+
+        h2 {
+            font-size: 1.5rem;
+            color: var(--primary);
+            margin: 32px 0 16px 0;
+            padding-bottom: 8px;
+            border-bottom: 2px solid var(--border);
+        }
+
+        h3 {
+            font-size: 1.2rem;
+            color: var(--text-primary);
+            margin: 24px 0 12px 0;
+        }
+
+        p {
+            margin-bottom: 16px;
+            color: var(--text-secondary);
+        }
+
+        ul, ol {
+            margin: 16px 0 16px 24px;
+            color: var(--text-secondary);
+        }
+
+        li {
+            margin-bottom: 8px;
+        }
+
+        footer {
+            background: var(--bg-secondary);
+            border-top: 1px solid var(--border);
+            padding: 24px;
+            text-align: center;
+            margin-top: 60px;
+        }
+
+        footer p {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            margin: 0;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="header-content">
+            <img src="{% static 'news/images/logo.jpg' %}" alt="24HourWire Logo">
+            <h1>24HourWire</h1>
+            <a href="/" class="back-link">← Back to News</a>
+        </div>
+    </header>
+
+    <main>
+        <h1 style="font-size: 2rem; color: var(--primary); margin-bottom: 32px;">Contact us</h1>
+        <p>We read every message. The fastest way to reach us is by email.</p>
+
+        <ul>
+            <li><strong>Email:</strong> <a href="mailto:admin@24hourwire.news">admin@24hourwire.news</a></li>
+            <li><strong>X (Twitter):</strong> <a href="https://x.com/24HourWire" target="_blank" rel="noopener">@24HourWire</a></li>
+        </ul>
+
+        <h2>What to include</h2>
+        <ul>
+            <li><strong>Corrections to a brief:</strong> the link to the brief and what is wrong. We aim to review corrections within 2 business days and will fix or remove the brief.</li>
+            <li><strong>Publishers:</strong> if you want your outlet's feed added or removed, or its bias label reviewed, email us from your organization's domain.</li>
+            <li><strong>Copyright or takedown requests:</strong> please follow the steps on our Fair Use &amp; Copyright Policy page (<a href="/copyright/">/copyright/</a>).</li>
+            <li><strong>Privacy requests</strong> (access, deletion, opt-out): email us with the subject "Privacy request". See our <a href="/privacy/">Privacy Policy</a> for details.</li>
+            <li><strong>Advertising:</strong> we do not sell sponsored posts or paid placement in news results.</li>
+        </ul>
+
+        <p>We do not act on requests to change how an outlet's story is summarized because of its viewpoint. We do act on factual errors.</p>
+    </main>
+
+    <footer>
+        <p>&copy; 2026 24HourWire. All rights reserved. | <a href="/" style="color: #0066cc;">Home</a> | <a href="/terms/" style="color: #0066cc;">Terms of Use</a> | <a href="/privacy/" style="color: #0066cc;">Privacy Policy</a></p>
+    </footer>
+</body>
+</html>

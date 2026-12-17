@@ -1,5 +1,9 @@
+<<<<<<< HEAD
 import json
 
+=======
+from django.conf import settings
+>>>>>>> origin/main
 from django.shortcuts import render, redirect
 from django.core import signing
 from django.http import Http404, HttpResponse
@@ -373,7 +377,7 @@ def _home_impl(request):
 
 
 # Cached variant: used by home() when no personal source exclusions are present.
-_home_cached = cache_page(60)(vary_on_headers('Accept-Language')(_home_impl))
+_home_cached = cache_page(settings.CACHE_TIMEOUT_HOME)(vary_on_headers('Accept-Language')(_home_impl))
 
 
 @ensure_csrf_cookie
@@ -389,7 +393,7 @@ def home(request):
     lang_sources = SOURCES.get(language, SOURCES['en'])
     excluded_sources = _resolve_excluded_sources(request, lang_sources)
 
-    if excluded_sources:
+    if excluded_sources or (hasattr(request, 'user') and request.user.is_authenticated):
         response = _home_impl(request)
     else:
         response = _home_cached(request)
@@ -465,8 +469,7 @@ def about_view(request):
             bias_groups[bias] = []
         bias_groups[bias].append(source_name)
 
-    template = 'about_es.html' if language == 'es' else 'about.html'
-    return render(request, template, {
+    return render(request, 'about.html', {
         'language': language,
         'sources': lang_sources,
         'source_info': lang_source_info,
@@ -476,18 +479,17 @@ def about_view(request):
 
 @cache_page(3600)
 def terms_view(request):
-    language = _resolve_ui_language(request)
-    if language == 'es':
-        return render(request, 'terms_es.html')
     return render(request, 'terms.html')
 
 
 @cache_page(3600)
 def privacy_view(request):
-    language = _resolve_ui_language(request)
-    if language == 'es':
-        return render(request, 'privacy_es.html')
     return render(request, 'privacy.html')
+
+
+@cache_page(3600)
+def contact_view(request):
+    return render(request, 'contact.html')
 
 
 @cache_page(3600)
@@ -660,6 +662,7 @@ def sitemap(request):
         {'loc': 'https://24hourwire.news/', 'priority': '1.0', 'changefreq': 'hourly'},
         {'loc': 'https://24hourwire.news/feeds/', 'priority': '0.8', 'changefreq': 'daily'},
         {'loc': 'https://24hourwire.news/about/', 'priority': '0.5', 'changefreq': 'weekly'},
+        {'loc': 'https://24hourwire.news/contact/', 'priority': '0.4', 'changefreq': 'monthly'},
         {'loc': 'https://24hourwire.news/terms/', 'priority': '0.3', 'changefreq': 'monthly'},
         {'loc': 'https://24hourwire.news/privacy/', 'priority': '0.3', 'changefreq': 'monthly'},
     ]
@@ -1337,7 +1340,7 @@ def analytics_dashboard(request):
 
 
 @ensure_csrf_cookie
-@cache_page(300)  # 5 minutes — topic content changes with new stories
+@cache_page(settings.CACHE_TIMEOUT_TOPIC)  # 5 minutes — topic content changes with new stories
 def topic_detail(request, slug):
     """Display an evergreen topic hub page with live matching stories.
     
@@ -1629,11 +1632,14 @@ def polls_manage(request):
                 '--language', language,
                 '--num', '3',
             ]
+            child_env = os.environ.copy()
+            child_env.pop('DB_STATEMENT_TIMEOUT_MS', None)
             popen_kwargs = {
                 'cwd': str(settings.BASE_DIR),
                 'stdin': subprocess.DEVNULL,
                 'stdout': subprocess.DEVNULL,
                 'stderr': subprocess.DEVNULL,
+                'env': child_env,
             }
             if os.name == 'nt':
                 flags = subprocess.CREATE_NEW_PROCESS_GROUP

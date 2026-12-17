@@ -1,5 +1,8 @@
 import os
 
+# Limit DB work in web workers only; cron, migrations and management commands stay unlimited.
+os.environ.setdefault("DB_STATEMENT_TIMEOUT_MS", "10000")
+
 # Production memory reasoning:
 #   Prod peak ~180 MB RSS (master + 1 worker) on a 512 MB starter plan.
 #   An idle worker is ~50 MB and a busy one ~80-155 MB, so 2 workers fit with
@@ -11,7 +14,8 @@ bind = f"0.0.0.0:{os.environ.get('PORT', '10000')}"
 worker_class = "gthread"
 workers = int(os.environ.get("WEB_CONCURRENCY", 2))
 threads = int(os.environ.get("GUNICORN_THREADS", 8))
-timeout = 120
+# With gthread this is the worker heartbeat timeout; DB statement_timeout is the real per-request ceiling for DB-bound work.
+timeout = 30
 graceful_timeout = 30
 keepalive = 5
 max_requests = 1000

@@ -65,6 +65,9 @@ jobs:
         python manage.py seed_playwright_stories
     
     - name: Start Django server
+      env:
+        # All browser tests come from one IP; the per-IP throttle would 429 them.
+        THROTTLE_REQUESTS_PER_MINUTE: '0'
       run: |
         python manage.py runserver 0.0.0.0:8000 &
         sleep 5

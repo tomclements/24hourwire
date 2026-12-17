@@ -9,6 +9,7 @@ urlpatterns = [
     path('robots.txt', views.robots_txt, name='robots_txt'),
     path('', views.home, name='home'),
     path('about/', views.about_view, name='about'),
+    path('contact/', views.contact_view, name='contact'),
     path('terms/', views.terms_view, name='terms'),
     path('privacy/', views.privacy_view, name='privacy'),
     path('copyright/', views.copyright_view, name='copyright'),
