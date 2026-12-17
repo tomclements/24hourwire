@@ -184,7 +184,7 @@ def _openai_generate(api_key, system, user, max_tokens, timeout, model):
             {'role': 'user', 'content': user},
         ],
         temperature=0.3,
-        max_tokens=max_tokens,
+        max_completion_tokens=max_tokens,
         response_format={'type': 'json_object'},
         timeout=timeout,
     )
@@ -206,7 +206,7 @@ def _gemini_generate(api_key, system, user, max_tokens, timeout, model):
             'temperature': 0.3,
             'maxOutputTokens': max_tokens,
             'responseMimeType': 'application/json',
-            'thinkingConfig': {'thinkingBudget': 0},
+            'thinkingConfig': {'thinkingLevel': 'minimal'},
         },
     }
     request = Request(

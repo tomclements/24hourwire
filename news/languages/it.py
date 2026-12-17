@@ -359,9 +359,6 @@ CATEGORY_KEYWORDS_WEIGHTED = {
 UI_STRINGS = {
     'subtitle': 'Scegli il tuo orientamento | Servizi di notizie e altri feed | Ultime 24 ore',
     'how_it_works': 'Come funziona',
-    'privacy_text': 'Solo annunci contestuali, nessun cookie di tracciamento.',
-    'privacy_link': 'Privacy',
-    'got_it': 'OK',
     'sources': 'Fonti:',
     'center_default': 'Fonti centrali (predefinito)',
     'all_sources': 'Tutte le fonti',

@@ -27,7 +27,7 @@ DEFAULT_TIME_BOX_SECONDS = 480
 DEFAULT_MAX_CALLS_PER_DAY = 1500
 DEFAULT_MIN_SOURCES = 3
 WORKER_THREADS = 4
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 2  # Initial attempt plus one scheduled retry per 24-hour window.
 MIN_INPUT_CHARACTERS = 250
 
 
@@ -430,7 +430,7 @@ def generate_briefs(language=None, max_calls=None, dry_run=False, time_box=None)
         'estimated_tokens_in': 0,
         'planned': [],
     }
-    if not dry_run and not _as_bool(_config('BRIEFS_ENABLED', False)):
+    if not dry_run and not _as_bool(_config('BRIEFS_ENABLED', True)):
         return stats
 
     languages = _languages(language)

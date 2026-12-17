@@ -8,8 +8,10 @@ from io import BytesIO, StringIO
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 
 from news.briefs.generate import apply_retention, generate_briefs
@@ -153,6 +155,35 @@ class BriefQualityTests(SimpleTestCase):
                 data['unclear'] = f'Officials thanked {name} yesterday.'
                 self.assertIn('ungrounded_names', check_quality(data, SOURCE_INPUTS)['reasons'])
 
+    def test_ungrounded_single_name_at_sentence_start_is_rejected(self):
+        for name in ('Zelensky', 'Macron', 'Paris'):
+            with self.subTest(name=name):
+                data = valid_output()
+                data['unclear'] = f'{name} responded.'
+                self.assertIn('ungrounded_names', check_quality(data, SOURCE_INPUTS)['reasons'])
+
+    def test_sentence_initial_calendar_and_group_words_are_not_names(self):
+        words = (
+            'Tuesday', 'Company', 'Government', 'Team', 'Officials', 'Police', 'Ministry',
+        )
+        for word in words:
+            for text in (f'{word} responded.', f'The {word} responded.'):
+                with self.subTest(text=text):
+                    data = valid_output()
+                    data['unclear'] = text
+                    result = check_quality(data, SOURCE_INPUTS)
+                    self.assertNotIn('ungrounded_names', result['reasons'])
+
+        data = valid_output()
+        data['unclear'] = 'He said Government Officials responded.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertNotIn('ungrounded_names', result['reasons'])
+
+    def test_group_word_suppression_still_checks_real_names(self):
+        data = valid_output()
+        data['unclear'] = 'Officials thanked Zelensky yesterday.'
+        self.assertIn('ungrounded_names', check_quality(data, SOURCE_INPUTS)['reasons'])
+
     def test_single_names_must_match_complete_input_words(self):
         sources = copy.deepcopy(SOURCE_INPUTS)
         sources[0]['excerpt'] += ' A comparison mentioned a trumpet.'
@@ -228,6 +259,8 @@ class LLMClientTests(SimpleTestCase):
         kwargs = client.chat.completions.create.call_args.kwargs
         self.assertEqual(kwargs['response_format'], {'type': 'json_object'})
         self.assertEqual(kwargs['temperature'], 0.3)
+        self.assertEqual(kwargs['max_completion_tokens'], 600)
+        self.assertNotIn('max_tokens', kwargs)
         self.assertEqual(openai_class.call_args.kwargs['max_retries'], 0)
 
     def test_openai_error_uses_gemini_once_when_key_exists(self):
@@ -261,7 +294,8 @@ class LLMClientTests(SimpleTestCase):
         self.assertEqual(request.get_header('X-goog-api-key'), 'gemini-test')
         payload = json.loads(request.data.decode('utf-8'))
         self.assertEqual(payload['generationConfig']['responseMimeType'], 'application/json')
-        self.assertEqual(payload['generationConfig']['thinkingConfig'], {'thinkingBudget': 0})
+        self.assertEqual(payload['generationConfig']['thinkingConfig'], {'thinkingLevel': 'minimal'})
+        self.assertEqual(payload['generationConfig']['maxOutputTokens'], 600)
 
     def test_openai_error_without_fallback_key_raises(self):
         env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': '', 'GOOGLE_API_KEY': ''}
@@ -297,6 +331,26 @@ class LLMClientTests(SimpleTestCase):
                 self.assertEqual(second.exception.calls, 0)
                 self.assertTrue(second.exception.providers_disabled)
                 self.assertFalse(provider_enabled('openai'))
+
+    def test_double_circuit_breaker_makes_only_one_attempt_per_provider(self):
+        openai_error = RuntimeError('unauthorized')
+        openai_error.status_code = 401
+        gemini_error = RuntimeError('invalid request')
+        gemini_error.status_code = 400
+        env = {'OPENAI_API_KEY': 'openai-test', 'GEMINI_API_KEY': 'gemini-test'}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('news.llm._openai_generate', side_effect=openai_error) as primary, \
+                patch('news.llm._gemini_generate', side_effect=gemini_error) as fallback:
+            with self.assertRaises(LLMError) as first:
+                generate_json('system', 'user', '{}')
+            with self.assertRaises(LLMError) as second:
+                generate_json('system', 'user', '{}')
+        self.assertEqual(first.exception.calls, 2)
+        self.assertTrue(first.exception.providers_disabled)
+        self.assertEqual(second.exception.calls, 0)
+        self.assertTrue(second.exception.providers_disabled)
+        primary.assert_called_once()
+        fallback.assert_called_once()
 
     def test_three_transient_errors_open_circuit(self):
         errors = []
@@ -690,9 +744,11 @@ class BriefGeneratorTests(TestCase):
             self.assertEqual(brief.attempts, 1)
             StoryBrief.objects.filter(pk=brief.pk).update(next_attempt_at=timezone.now() - timedelta(minutes=1))
             generate_briefs()
+            generate_briefs()
         self.assertEqual(primary.call_count, 2)
         brief.refresh_from_db()
         self.assertEqual(brief.attempts, 2)
+        self.assertIsNone(brief.next_attempt_at)
 
     @override_settings(BRIEFS_MAX_CALLS_PER_RUN=4)
     def test_open_circuits_leave_later_briefs_pending_without_attempts(self):
@@ -712,17 +768,17 @@ class BriefGeneratorTests(TestCase):
         self.assertEqual(untouched.attempts, 0)
         self.assertEqual(BriefUsage.objects.get(day=timezone.now().date()).calls, primary.call_count)
 
-    def test_max_three_attempts_stops_retries(self):
+    def test_initial_attempt_plus_one_retry_stops_retries(self):
         self._cluster(3)
         with patch('news.briefs.generate.generate_json', side_effect=LLMError('failure')):
             generate_briefs()
         brief = StoryBrief.objects.get()
-        StoryBrief.objects.filter(pk=brief.pk).update(attempts=3, next_attempt_at=timezone.now() - timedelta(minutes=1))
+        StoryBrief.objects.filter(pk=brief.pk).update(attempts=2, next_attempt_at=timezone.now() - timedelta(minutes=1))
         with patch('news.briefs.generate.generate_json') as mocked:
             generate_briefs()
         self.assertEqual(mocked.call_count, 0)
         brief.refresh_from_db()
-        self.assertEqual(brief.attempts, 3)
+        self.assertEqual(brief.attempts, 2)
 
     @override_settings(BRIEFS_MAX_CALLS_PER_RUN=2)
     def test_per_run_cap_leaves_leftovers_pending(self):
@@ -895,19 +951,19 @@ class BriefGeneratorTests(TestCase):
                 generate_briefs()
             brief = StoryBrief.objects.get()
             StoryBrief.objects.filter(pk=brief.pk).update(
-                attempts=2,
+                attempts=1,
                 generated_at=previous_day,
                 next_attempt_at=fixed_now - timedelta(minutes=1),
             )
-            with patch('news.briefs.generate.generate_json', side_effect=LLMError('failure')) as third_attempt:
+            with patch('news.briefs.generate.generate_json', side_effect=LLMError('failure')) as retry_attempt:
                 generate_briefs()
-            self.assertEqual(third_attempt.call_count, 1)
+            self.assertEqual(retry_attempt.call_count, 1)
             StoryBrief.objects.filter(pk=brief.pk).update(next_attempt_at=fixed_now - timedelta(minutes=1))
             with patch('news.briefs.generate.generate_json') as blocked_attempt:
                 generate_briefs()
             self.assertEqual(blocked_attempt.call_count, 0)
         brief.refresh_from_db()
-        self.assertEqual(brief.attempts, 3)
+        self.assertEqual(brief.attempts, 2)
 
     def test_time_box_stops_later_batches(self):
         for _index in range(5):
@@ -979,3 +1035,210 @@ class BriefGeneratorTests(TestCase):
         self.assertNotIn(old_ok.pk, remaining)
         self.assertNotIn(old_failed.pk, remaining)
         self.assertNotIn(old_pending.pk, remaining)
+
+
+class BriefPublicPageTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.brief = self._make_brief()
+
+    def tearDown(self):
+        cache.clear()
+
+    def _make_brief(self, **overrides):
+        now = timezone.now()
+        values = {
+            'language': 'en',
+            'slug': 'outlets-compare-housing-coverage',
+            'headline': 'Outlets compare housing coverage',
+            'summary': 'The first paragraph explains the decision.\n\nThe second paragraph adds context.',
+            'differences': [
+                'Reuters focuses on the decision.',
+                'BBC highlights community reaction.',
+                'AP examines unresolved details.',
+            ],
+            'unclear': 'The final timetable remains unclear.',
+            'category': 'world',
+            'sources': [
+                {
+                    'source': source,
+                    'bias_label': 'Center',
+                    'title': f'{source} housing report',
+                    'url': f'https://example.com/{source.lower()}/housing',
+                    'published': now.isoformat(),
+                    'url_hash': f'{source.lower()}-hash',
+                }
+                for source in ('Reuters', 'BBC', 'AP')
+            ],
+            'source_count': 3,
+            'first_seen': now,
+            'generated_at': now,
+            'status': 'ok',
+            'quality': {'ok': True, 'reasons': [], 'scores': {}},
+            'is_indexable': True,
+        }
+        values.update(overrides)
+        return StoryBrief.objects.create(**values)
+
+    def _link_brief_to_cluster(self):
+        stories = []
+        for index, source in enumerate(('Reuters', 'BBC', 'AP')):
+            story = Story.objects.create(
+                source=source,
+                title=f'{source} covers the housing decision',
+                excerpt='Reporting about the housing decision and its effects.',
+                url=f'https://example.com/public-brief/{self.brief.pk}/{index}',
+                language='en',
+                category='world',
+                published=timezone.now(),
+                url_hash=f'public-{self.brief.pk}-{index}',
+                title_fingerprint=f'public-fp-{self.brief.pk}-{index}',
+            )
+            stories.append(story)
+        cluster = StoryCluster.objects.create(
+            language='en',
+            representative_story=stories[0],
+            source_count=3,
+            sources=['Reuters', 'BBC', 'AP'],
+        )
+        cluster.stories.set(stories)
+        StoryBriefLink.objects.create(
+            brief=self.brief,
+            url_hash=stories[0].url_hash,
+            story_id=stories[0].id,
+        )
+
+    def test_url_and_public_brief_content(self):
+        url = reverse('brief_detail', kwargs={
+            'brief_id': self.brief.pk,
+            'slug': self.brief.slug,
+        })
+        self.assertEqual(url, self.brief.get_absolute_url())
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, 'brief_detail.html')
+        self.assertContains(response, self.brief.headline)
+        self.assertContains(response, 'The first paragraph explains the decision.')
+        self.assertContains(response, 'How coverage differs')
+        self.assertContains(response, 'The final timetable remains unclear.')
+        self.assertContains(response, 'Reuters housing report')
+        self.assertContains(response, 'https://example.com/reuters/housing')
+        self.assertContains(
+            response,
+            f'<link rel="canonical" href="https://24hourwire.news{url}">',
+            html=True,
+        )
+        self.assertContains(response, '<meta name="robots" content="index, follow">', html=True)
+        self.assertEqual(response['Cache-Control'], 'private, no-cache')
+
+    def test_brief_language_controls_english_and_spanish_chrome(self):
+        response = self.client.get(self.brief.get_absolute_url() + '?lang=es')
+        self.assertContains(response, '<html lang="en"', html=False)
+        self.assertContains(response, 'How coverage differs')
+
+        spanish = self._make_brief(
+            language='es',
+            slug='resumen-de-vivienda',
+            headline='Las fuentes comparan la cobertura',
+        )
+        response = self.client.get(spanish.get_absolute_url() + '?lang=en')
+        self.assertContains(response, '<html lang="es"', html=False)
+        self.assertContains(response, 'Cómo difiere la cobertura')
+        self.assertContains(response, 'Fuentes')
+        self.assertContains(response, 'Volver a las últimas noticias')
+        self.assertContains(response, 'Compartir Historia')
+
+    def test_wrong_slug_redirects_to_canonical_url(self):
+        response = self.client.get(f'/brief/{self.brief.pk}/outdated-slug/')
+        self.assertRedirects(
+            response,
+            self.brief.get_absolute_url(),
+            status_code=301,
+            target_status_code=200,
+        )
+
+    def test_unpublished_or_low_quality_briefs_return_404(self):
+        cases = (
+            {'status': 'pending'},
+            {'status': 'failed'},
+            {'status': 'rejected'},
+            {'quality': {'ok': False}},
+            {'quality': {}},
+            {'is_indexable': False},
+            {'slug': ''},
+            {'headline': ''},
+            {'summary': ''},
+        )
+        for index, overrides in enumerate(cases):
+            with self.subTest(overrides=overrides):
+                values = {'slug': f'hidden-{index}', **overrides}
+                brief = self._make_brief(**values)
+                response = self.client.get(f'/brief/{brief.pk}/hidden-{index}/')
+                self.assertEqual(response.status_code, 404)
+
+    @override_settings(BRIEFS_ENABLED=False)
+    def test_feature_flag_disables_detail_and_sitemap(self):
+        response = self.client.get(self.brief.get_absolute_url())
+        self.assertEqual(response.status_code, 404)
+        response = self.client.get(reverse('sitemap'))
+        self.assertNotContains(
+            response,
+            f'https://24hourwire.news{self.brief.get_absolute_url()}',
+        )
+
+    def test_sitemap_contains_only_public_briefs(self):
+        hidden = self._make_brief(
+            slug='rejected-brief',
+            status='rejected',
+            quality={'ok': False},
+            is_indexable=False,
+        )
+        response = self.client.get(reverse('sitemap'))
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        self.assertIn(f'https://24hourwire.news{self.brief.get_absolute_url()}', content)
+        self.assertNotIn(f'https://24hourwire.news{hidden.get_absolute_url()}', content)
+        self.assertIn(self.brief.updated_at.strftime('%Y-%m-%d'), content)
+
+    def test_most_covered_links_only_to_public_briefs(self):
+        self._link_brief_to_cluster()
+        response = self.client.get('/?lang=en&sources=all')
+        self.assertContains(response, self.brief.get_absolute_url())
+        self.assertContains(response, 'Read the brief')
+
+        self.brief.is_indexable = False
+        self.brief.save(update_fields=['is_indexable'])
+        cache.clear()
+        response = self.client.get('/?lang=en&sources=all')
+        self.assertNotContains(response, self.brief.get_absolute_url())
+
+    @override_settings(BRIEFS_ENABLED=False)
+    def test_feature_flag_removes_most_covered_link(self):
+        self._link_brief_to_cluster()
+        response = self.client.get('/?lang=en&sources=all')
+        self.assertNotContains(response, self.brief.get_absolute_url())
+
+    def test_generated_and_source_html_is_escaped(self):
+        self.brief.summary = '<script>alert("summary")</script>'
+        sources = self.brief.sources
+        sources[0]['title'] = '<img src=x onerror=alert("source")>'
+        self.brief.sources = sources
+        self.brief.save(update_fields=['summary', 'sources'])
+        response = self.client.get(self.brief.get_absolute_url())
+        self.assertNotContains(response, '<script>alert("summary")</script>')
+        self.assertNotContains(response, '<img src=x onerror=alert("source")>')
+        self.assertContains(response, '&lt;script&gt;')
+        self.assertContains(response, '&lt;img src=x')
+
+    def test_logged_in_account_details_are_not_cached_for_anonymous_users(self):
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.create_user(
+            username='brief-cache-user',
+            password='test-password',
+        )
+        self.client.force_login(user)
+        response = self.client.get(self.brief.get_absolute_url())
+        self.assertContains(response, user.username)
+        self.client.logout()
+        response = self.client.get(self.brief.get_absolute_url())
+        self.assertNotContains(response, user.username)

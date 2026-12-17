@@ -57,6 +57,8 @@ services:
         sync: false
       - key: GOOGLE_API_KEY
         sync: false
+      - key: BRIEFS_ENABLED
+        value: "true"
 
   # Cron job for fetching news
   - type: cron
@@ -129,7 +131,7 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: BRIEFS_ENABLED
-        value: "false"
+        value: "true"
 
   # Cron job for generating poll candidates
   - type: cron

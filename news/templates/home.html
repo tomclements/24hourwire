@@ -143,6 +143,7 @@
                     </div>
                     <div class="story-actions" style="margin-top: 12px;">
                         <div class="story-links">
+                            {% if story.story_brief %}<a href="{{ story.story_brief.get_absolute_url }}">{{ t.brief_link|default:"Read the brief" }}</a>{% endif %}
                             <a href="{{ story.url }}" target="_blank" rel="noopener">{{ t.read_full }} &rarr;</a>
                             <button class="different-angle-btn" data-action="different-angle" data-id="{{ story.id }}" data-title="{{ story.title }}" data-source="{{ story.source }}" data-bias="{{ story.bias_label }}">{{ t.different_angle_btn }}</button>
                         </div>

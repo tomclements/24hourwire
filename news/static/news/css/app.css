@@ -413,12 +413,12 @@
         }
 
         .source-picker {
-            max-height: calc(100vh - 200px - var(--cookie-banner-height, 0px));
+            max-height: calc(100vh - 200px);
         }
 
         @supports (height: 100dvh) {
             .source-picker {
-                max-height: calc(100dvh - 200px - var(--cookie-banner-height, 0px));
+                max-height: calc(100dvh - 200px);
             }
         }
 
@@ -1933,67 +1933,6 @@
             }
         }
 
-        /* Cookie Banner */
-        #cookie-banner {
-            display: none;
-            position: fixed;
-            bottom: 0;
-            left: 0;
-            right: 0;
-            background: var(--bg-secondary);
-            border-top: 1px solid var(--border);
-            padding: 16px 24px;
-            z-index: 1000;
-            box-shadow: var(--shadow-md);
-        }
-
-        #cookie-banner > div {
-            margin: 0 auto;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            flex-wrap: nowrap;
-            gap: 16px;
-        }
-
-        #cookie-banner > div > span {
-            flex: 1 1 auto;
-            min-width: 0;
-        }
-
-        html.cookie-banner-visible body {
-            padding-bottom: var(--cookie-banner-height, 0px);
-        }
-
-        #cookie-banner button {
-            background: var(--primary);
-            color: white;
-            border: none;
-            padding: 10px 20px;
-            cursor: pointer;
-            border-radius: var(--radius);
-            font-weight: 500;
-            flex-shrink: 0;
-        }
-
-        @media (max-width: 640px) {
-            #cookie-banner {
-                padding: 6px 12px;
-                font-size: 0.75rem;
-                line-height: 1.25;
-            }
-
-            #cookie-banner > div {
-                flex-wrap: nowrap;
-                gap: 8px;
-            }
-
-            #cookie-banner button {
-                padding: 5px 10px;
-                font-size: 0.75rem;
-            }
-        }
-        
         /* Admin Link */
         .admin-link {
             font-size: 0.85rem;

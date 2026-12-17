@@ -16,6 +16,22 @@ ENTITY_LEADING_STOP_WORDS = LANGUAGE_STOP_WORDS['en'] | {
     'however', 'moreover', 'meanwhile', 'therefore', 'thus', 'then',
     'later', 'afterwards', 'nevertheless', 'nonetheless',
 }
+ENTITY_NON_NAME_WORDS = ENTITY_LEADING_STOP_WORDS | {
+    # Calendar terms are capitalized at sentence start without being names.
+    'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+    'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+    'september', 'october', 'november', 'december',
+    'today', 'yesterday', 'tomorrow',
+    # Generic groups and reporting terms are not standalone entities.
+    'company', 'companies', 'government', 'governments', 'team', 'teams',
+    'official', 'officials', 'police', 'ministry', 'ministries',
+    'outlet', 'outlets', 'newsroom', 'newsrooms', 'media', 'press',
+    'reporter', 'reporters', 'resident', 'residents', 'reader', 'readers',
+    'coverage', 'report', 'reports', 'reporting', 'account', 'accounts',
+    'detail', 'details', 'question', 'questions', 'update', 'updates',
+    # Common determiners/adjectives that begin generated summary sentences.
+    'one', 'each', 'several', 'specific',
+}
 
 BANNED_PHRASES = {
     'as_an_ai': re.compile(r'\bas\s+an\s+ai\b', re.IGNORECASE),
@@ -80,10 +96,6 @@ def _capitalized_names(text):
     names = []
     for sentence in SENTENCE_SPLIT_RE.split(text):
         matches = list(NAME_WORD_RE.finditer(sentence))
-        start = 0
-        while start < len(matches) and matches[start].group(0).casefold() in ENTITY_LEADING_STOP_WORDS:
-            start += 1
-
         current = []
         previous_end = None
 
@@ -91,14 +103,16 @@ def _capitalized_names(text):
             if len(current) >= 2:
                 names.append(' '.join(word for word, _index, _end in current))
             elif len(current) == 1:
-                word, index, _end = current[0]
-                if index > 0 and word.casefold() not in ENTITY_LEADING_STOP_WORDS:
-                    names.append(word)
+                names.append(current[0][0])
 
-        for index in range(start, len(matches)):
-            match = matches[index]
+        for index, match in enumerate(matches):
             word = match.group(0).strip("-'’")
             if not word:
+                continue
+            if word.casefold() in ENTITY_NON_NAME_WORDS:
+                flush()
+                current = []
+                previous_end = match.end()
                 continue
             adjacent = bool(
                 current

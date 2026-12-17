@@ -317,9 +317,6 @@ CATEGORY_KEYWORDS_WEIGHTED = {
 UI_STRINGS = {
     'subtitle': '选择你的立场 | 通讯社和其他信息源 | 过去24小时',
     'how_it_works': '工作原理',
-    'privacy_text': '仅上下文广告，无跟踪 Cookie。',
-    'privacy_link': '隐私',
-    'got_it': '确定',
     'sources': '来源：',
     'center_default': '中立来源（默认）',
     'all_sources': '所有来源',
