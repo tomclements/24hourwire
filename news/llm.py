@@ -12,6 +12,8 @@ from urllib.request import Request, urlopen
 
 DEFAULT_OPENAI_MODEL = 'gpt-6-luna'
 DEFAULT_GEMINI_MODEL = 'gemini-3.1-flash-lite'
+DEFAULT_OPENAI_REASONING_EFFORT = 'none'
+OPENAI_MIN_COMPLETION_TOKENS = 1500
 TRANSIENT_ERROR_THRESHOLD = 3
 PROVIDERS = ('openai', 'gemini')
 
@@ -193,6 +195,23 @@ def _decode_json(raw):
     return data
 
 
+def _log_openai_response(model, choice, raw, reported_usage, api_key):
+    details = _value(reported_usage, 'completion_tokens_details')
+    preview = ' '.join(redact_text(raw, [api_key])[:200].splitlines()) if raw else ''
+    logger.warning(
+        'OpenAI response diagnostic provider=openai model=%s finish_reason=%s '
+        'content_len=%s prompt_tokens=%s completion_tokens=%s reasoning_tokens=%s '
+        'content_preview=%s',
+        model,
+        _value(choice, 'finish_reason'),
+        len(raw) if isinstance(raw, (str, bytes)) else 0,
+        _value(reported_usage, 'prompt_tokens'),
+        _value(reported_usage, 'completion_tokens'),
+        _value(details, 'reasoning_tokens'),
+        preview,
+    )
+
+
 def _openai_generate(api_key, system, user, max_tokens, timeout, model):
     from openai import OpenAI
 
@@ -203,13 +222,23 @@ def _openai_generate(api_key, system, user, max_tokens, timeout, model):
             {'role': 'system', 'content': system},
             {'role': 'user', 'content': user},
         ],
-        max_completion_tokens=max_tokens,
+        max_completion_tokens=max(max_tokens, OPENAI_MIN_COMPLETION_TOKENS),
+        reasoning_effort=os.environ.get(
+            'BRIEFS_OPENAI_REASONING_EFFORT', DEFAULT_OPENAI_REASONING_EFFORT,
+        ),
         response_format={'type': 'json_object'},
         timeout=timeout,
     )
-    raw = response.choices[0].message.content
-    data = _decode_json(raw)
+    choice = response.choices[0]
+    raw = choice.message.content
+    try:
+        data = _decode_json(raw)
+    except (TypeError, ValueError):
+        _log_openai_response(model, choice, raw, response.usage, api_key)
+        raise
     usage = _usage(system + user, raw or '', response.usage)
+    if _value(choice, 'finish_reason') != 'stop':
+        _log_openai_response(model, choice, raw, response.usage, api_key)
     return data, usage
 
 

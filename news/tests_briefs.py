@@ -242,13 +242,18 @@ class LLMClientTests(SimpleTestCase):
     def test_openai_success_uses_json_mode_and_records_usage(self):
         response = MagicMock()
         response.choices[0].message.content = json.dumps(valid_output())
+        response.choices[0].finish_reason = 'stop'
         response.usage.prompt_tokens = 123
         response.usage.completion_tokens = 45
         client = MagicMock()
         client.chat.completions.create.return_value = response
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key'}, clear=False), \
-                patch('openai.OpenAI', return_value=client) as openai_class, \
-                patch.dict(os.environ, {'BRIEFS_OPENAI_MODEL': 'gpt-6-luna'}):
+        env = {
+            'OPENAI_API_KEY': 'test-key',
+            'BRIEFS_OPENAI_MODEL': 'gpt-6-luna',
+            'BRIEFS_OPENAI_REASONING_EFFORT': 'none',
+        }
+        with patch.dict(os.environ, env, clear=False), \
+                patch('openai.OpenAI', return_value=client) as openai_class:
             data, usage, provider, model = generate_json('system', 'user', '{}')
 
         self.assertEqual(data['headline'], VALID_OUTPUT['headline'])
@@ -258,12 +263,78 @@ class LLMClientTests(SimpleTestCase):
         self.assertEqual(usage['calls'], 1)
         kwargs = client.chat.completions.create.call_args.kwargs
         self.assertEqual(kwargs['response_format'], {'type': 'json_object'})
+        self.assertEqual(kwargs['reasoning_effort'], 'none')
         self.assertNotIn('temperature', kwargs)
         self.assertNotIn('top_p', kwargs)
         self.assertNotIn('top_logprobs', kwargs)
-        self.assertEqual(kwargs['max_completion_tokens'], 600)
+        self.assertEqual(kwargs['max_completion_tokens'], 1500)
         self.assertNotIn('max_tokens', kwargs)
         self.assertEqual(openai_class.call_args.kwargs['max_retries'], 0)
+
+    def test_openai_empty_content_logs_diagnostic(self):
+        response = MagicMock()
+        response.choices[0].message.content = ''
+        response.choices[0].finish_reason = 'stop'
+        response.usage.prompt_tokens = 123
+        response.usage.completion_tokens = 1500
+        response.usage.completion_tokens_details.reasoning_tokens = 1500
+        client = MagicMock()
+        client.chat.completions.create.return_value = response
+        env = {
+            'OPENAI_API_KEY': 'sk-openaitest123',
+            'GEMINI_API_KEY': '',
+            'GOOGLE_API_KEY': '',
+            'BRIEFS_OPENAI_MODEL': 'gpt-6-luna',
+        }
+        with patch.dict(os.environ, env, clear=False), \
+                patch('openai.OpenAI', return_value=client):
+            with self.assertLogs('news.llm', level='WARNING') as logs:
+                with self.assertRaises(LLMError):
+                    generate_json('system', 'user', '{}')
+
+        self.assertEqual(len(logs.output), 1)
+        logged = logs.output[0]
+        self.assertIn('provider=openai', logged)
+        self.assertIn('model=gpt-6-luna', logged)
+        self.assertIn('finish_reason=stop', logged)
+        self.assertIn('content_len=0', logged)
+        self.assertIn('prompt_tokens=123', logged)
+        self.assertIn('completion_tokens=1500', logged)
+        self.assertIn('reasoning_tokens=1500', logged)
+        self.assertNotIn('sk-openaitest123', logged)
+
+    def test_openai_length_and_non_json_content_logs_redacted_diagnostic(self):
+        response = MagicMock()
+        response.choices[0].message.content = 'not JSON; key=sk-openaitest123'
+        response.choices[0].finish_reason = 'length'
+        response.usage.prompt_tokens = 123
+        response.usage.completion_tokens = 1500
+        response.usage.completion_tokens_details.reasoning_tokens = 1400
+        client = MagicMock()
+        client.chat.completions.create.return_value = response
+        env = {
+            'OPENAI_API_KEY': 'sk-openaitest123',
+            'GEMINI_API_KEY': '',
+            'GOOGLE_API_KEY': '',
+            'BRIEFS_OPENAI_MODEL': 'gpt-6-luna',
+        }
+        with patch.dict(os.environ, env, clear=False), \
+                patch('openai.OpenAI', return_value=client):
+            with self.assertLogs('news.llm', level='WARNING') as logs:
+                with self.assertRaises(LLMError):
+                    generate_json('system', 'user', '{}')
+
+        self.assertEqual(len(logs.output), 1)
+        logged = logs.output[0]
+        self.assertIn('provider=openai', logged)
+        self.assertIn('model=gpt-6-luna', logged)
+        self.assertIn('finish_reason=length', logged)
+        self.assertIn(f"content_len={len(response.choices[0].message.content)}", logged)
+        self.assertIn('prompt_tokens=123', logged)
+        self.assertIn('completion_tokens=1500', logged)
+        self.assertIn('reasoning_tokens=1400', logged)
+        self.assertIn('content_preview=not JSON; key=[redacted]', logged)
+        self.assertNotIn('sk-openaitest123', logged)
 
     def test_openai_http_error_logs_redacted_status_model_and_body(self):
         error = RuntimeError('Bad Request')
