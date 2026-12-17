@@ -1,9 +1,6 @@
-<<<<<<< HEAD
 import json
 
-=======
 from django.conf import settings
->>>>>>> origin/main
 from django.shortcuts import render, redirect
 from django.core import signing
 from django.http import Http404, HttpResponse
