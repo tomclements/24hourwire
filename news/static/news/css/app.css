@@ -863,6 +863,97 @@
             line-height: 1.4;
         }
 
+        /* Server-rendered editors' book strip */
+        .editors-books {
+            background: linear-gradient(135deg, #fefce8 0%, #fef9c3 100%);
+            border: 2px solid #eab308;
+            border-radius: var(--radius-lg);
+            padding: 20px;
+            margin-bottom: 32px;
+        }
+
+        .editors-books-heading {
+            color: #713f12;
+            font-size: 1.1rem;
+            line-height: 1.4;
+            margin-bottom: 6px;
+        }
+
+        .editors-books-copy {
+            color: #78350f;
+            font-size: 0.9rem;
+            line-height: 1.5;
+            margin-bottom: 16px;
+        }
+
+        .editors-books-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            list-style: none;
+        }
+
+        .editors-books-item {
+            flex: 1 1 180px;
+            min-width: 0;
+        }
+
+        .editors-books-link {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+            padding: 12px;
+            background: rgba(255, 255, 255, 0.55);
+            border: 1px solid #eab308;
+            border-radius: var(--radius);
+            text-decoration: none;
+            transition: all 0.2s;
+        }
+
+        .editors-books-link:hover {
+            border-color: #ca8a04;
+            box-shadow: 0 4px 8px rgba(234, 179, 8, 0.2);
+        }
+
+        .editors-books-title {
+            color: #713f12;
+            font-size: 0.9rem;
+            font-weight: 700;
+            line-height: 1.4;
+        }
+
+        .editors-books-author {
+            color: #92400e;
+            font-size: 0.8rem;
+            font-style: italic;
+            margin-top: 4px;
+        }
+
+        .editors-books-disclosure {
+            margin-top: 16px;
+        }
+
+        [data-theme="dark"] .editors-books {
+            background: linear-gradient(135deg, #422006 0%, #713f12 100%);
+            border-color: #ca8a04;
+        }
+
+        [data-theme="dark"] .editors-books-link {
+            background: rgba(15, 23, 42, 0.25);
+            border-color: #a16207;
+        }
+
+        [data-theme="dark"] .editors-books-heading,
+        [data-theme="dark"] .editors-books-title {
+            color: #fde047;
+        }
+
+        [data-theme="dark"] .editors-books-copy,
+        [data-theme="dark"] .editors-books-author,
+        [data-theme="dark"] .editors-books-disclosure {
+            color: #fef3c7;
+        }
+
         /* Inline Poll Card */
         .poll-card-inline {
             background: linear-gradient(135deg, #f0f7ff 0%, #e0f2fe 100%);

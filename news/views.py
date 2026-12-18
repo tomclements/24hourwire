@@ -17,6 +17,7 @@ from django.contrib import messages
 from .models import Story, StoryCluster, StoryBriefLink, AnalyticsEvent, Topic, Poll, PollGenerationConfig
 from .briefs.public import briefs_enabled, public_briefs
 from .context_processors import JS_UI_KEYS
+from .gift_reads import get_gift_reads_context
 from .sources_config import (
     LANGUAGE_SOURCE_INFO, DEFAULT_SOURCES, SOURCES, LANGUAGE_NAMES,
     PAYWALLED_SOURCES, CATEGORY_KEYWORDS, CATEGORY_NAMES, UI_STRINGS,
@@ -362,6 +363,7 @@ def _home_impl(request):
         'active_topics': active_topics,
         'active_poll': active_poll,
         'most_covered': most_covered_stories[:8],  # Top 8 for dedicated homepage section
+        'gift_reads': get_gift_reads_context() if language == 'en' else None,
         'source_choices': source_choices,
         'selected_count': selected_count,
         'total_sources': total_sources,
