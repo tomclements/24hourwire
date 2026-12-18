@@ -156,6 +156,24 @@
     </section>
     {% endif %}
 
+    {% if gift_reads %}
+    <section class="editors-books" id="editors-books" aria-labelledby="editors-books-heading">
+        <h2 class="editors-books-heading" id="editors-books-heading">{{ gift_reads.heading }}</h2>
+        <p class="editors-books-copy">{{ gift_reads.body }}</p>
+        <ul class="editors-books-list">
+            {% for book in gift_reads.books %}
+            <li class="editors-books-item">
+                <a href="{{ book.amazon_url }}" target="_blank" rel="nofollow sponsored noopener" class="editors-books-link">
+                    <span class="editors-books-title">{{ book.title }}</span>
+                    <span class="editors-books-author">by {{ book.author }}</span>
+                </a>
+            </li>
+            {% endfor %}
+        </ul>
+        <p class="affiliate-disclosure editors-books-disclosure">As an Amazon Associate I earn from qualifying purchases.</p>
+    </section>
+    {% endif %}
+
     {% for cat_id, cat_data in grouped.items %}
     {% if cat_id != 'most_covered' and cat_data.stories|length > 0 or effective_empty %}
     <section id="{{ cat_id }}" class="category-section" data-count="{{ cat_data.total_stories }}"{% if not forloop.first %} style="display: none;"{% endif %}>
