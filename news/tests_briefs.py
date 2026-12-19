@@ -15,7 +15,8 @@ from django.urls import reverse
 from django.utils import timezone
 
 from news.briefs.generate import apply_retention, generate_briefs
-from news.briefs.quality import check_quality
+from news.briefs.prompts import PROMPT_VERSION, SCHEMA_HINT, SYSTEM_PROMPT, build_user_prompt
+from news.briefs.quality import MAX_FLAGS, TOKEN_OVERLAP_MAX, check_quality
 from news.llm import LLMError, generate_json, provider_enabled, redact_text, reset_circuit_breakers
 from news.models import BriefUsage, Story, StoryBrief, StoryBriefLink, StoryCluster
 
@@ -84,14 +85,29 @@ class BriefQualityTests(SimpleTestCase):
         self.assertTrue(result['ok'], result['reasons'])
         self.assertEqual(result['reasons'], [])
         self.assertIn('summary_words', result['scores'])
+        self.assertEqual(
+            result['flags'],
+            {
+                'ungrounded_names': [],
+                'copied_shingles': [],
+                'ungrounded_numbers': [],
+                'banned_phrases': [],
+            },
+        )
 
     def test_summary_length_bounds(self):
-        for count in (119, 221):
+        for count in (99, 221):
             with self.subTest(count=count):
                 data = valid_output()
                 data['summary'] = ' '.join(['ordinary'] * count)
                 result = check_quality(data, SOURCE_INPUTS)
                 self.assertIn('summary_length', result['reasons'])
+        for count in (100, 119):
+            with self.subTest(count=count):
+                data = valid_output()
+                data['summary'] = ' '.join(['ordinary'] * count)
+                result = check_quality(data, SOURCE_INPUTS)
+                self.assertNotIn('summary_length', result['reasons'])
 
     def test_difference_count_and_headline_bounds(self):
         data = valid_output()
@@ -105,24 +121,50 @@ class BriefQualityTests(SimpleTestCase):
         data['differences'] = data['differences'] + ['Reuters adds context.', 'BBC adds detail.']
         self.assertIn('difference_count', check_quality(data, SOURCE_INPUTS)['reasons'])
 
-    def test_copied_six_word_shingle_is_rejected(self):
+    def test_copied_word_shingle_requires_eight_words(self):
         data = valid_output()
         data['summary'] += ' City council approves housing plan after.'
         result = check_quality(data, SOURCE_INPUTS)
+        self.assertNotIn('copied_shingle', result['reasons'])
+
+        data = valid_output()
+        copied_phrase = 'City council approves housing plan after lengthy public'
+        data['summary'] += f' {copied_phrase}.'
+        result = check_quality(data, SOURCE_INPUTS)
         self.assertFalse(result['ok'])
         self.assertIn('copied_shingle', result['reasons'])
+        self.assertIn(copied_phrase.casefold(), result['flags']['copied_shingles'])
 
-    def test_overlap_above_35_percent_is_rejected(self):
+    def test_overlap_above_60_percent_is_rejected(self):
         data = valid_output()
         data['summary'] = 'council housing transit apartments affordable funding ' * 20
+        data['headline'] = 'council housing'
+        data['differences'] = ['Reuters council housing', 'BBC transit funding']
         result = check_quality(data, SOURCE_INPUTS)
         self.assertIn('token_overlap', result['reasons'])
+        self.assertGreater(result['scores']['token_overlap'], TOKEN_OVERLAP_MAX)
+
+    def test_mid_overlap_at_most_60_percent_is_allowed(self):
+        data = valid_output()
+        unit = (
+            'the city council and housing with transit for apartments and affordable '
+            'funding measure budget alongside calm thoughtful'
+        )
+        data['summary'] = ' '.join([unit] * 6)
+        result = check_quality(data, SOURCE_INPUTS)
         self.assertGreater(result['scores']['token_overlap'], 0.35)
+        self.assertLessEqual(result['scores']['token_overlap'], TOKEN_OVERLAP_MAX)
+        self.assertNotIn('token_overlap', result['reasons'])
+        self.assertNotIn('summary_length', result['reasons'])
+        self.assertNotIn('language', result['reasons'])
+        self.assertNotIn('outlet_attribution', result['reasons'])
 
     def test_number_not_in_input_is_rejected(self):
         data = valid_output()
         data['summary'] += ' A figure of 999.'
-        self.assertIn('ungrounded_numbers', check_quality(data, SOURCE_INPUTS)['reasons'])
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertIn('ungrounded_numbers', result['reasons'])
+        self.assertIn('999', result['flags']['ungrounded_numbers'])
 
     def test_capitalized_multiword_name_not_in_input_is_rejected(self):
         data = valid_output()
@@ -134,6 +176,176 @@ class BriefQualityTests(SimpleTestCase):
         data['unclear'] = 'Anna Smith has not supplied a final timetable.'
         result = check_quality(data, SOURCE_INPUTS)
         self.assertTrue(result['ok'], result['reasons'])
+
+    def test_discourse_words_and_plural_roles_are_not_names(self):
+        for text in (
+            'Separately lawmakers reviewed the plan.',
+            'Lawmakers reviewed the plan.',
+            'Authorities reviewed the plan.',
+            'Witnesses reviewed the plan.',
+            'Houses remained available.',
+        ):
+            with self.subTest(text=text):
+                data = valid_output()
+                data['unclear'] = text
+                result = check_quality(data, SOURCE_INPUTS)
+                self.assertNotIn('ungrounded_names', result['reasons'])
+
+        data = valid_output()
+        data['unclear'] = 'Zelensky reviewed the plan.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertIn('ungrounded_names', result['reasons'])
+        self.assertIn('Zelensky', result['flags']['ungrounded_names'])
+
+    def test_common_sentence_opening_words_are_not_names(self):
+        for text in (
+            'According to Reuters, the vote passed.',
+            'Based on the accounts, details differ.',
+            'Unlike Reuters, BBC stressed transport.',
+            'Three outlets covered the vote.',
+        ):
+            with self.subTest(text=text):
+                data = valid_output()
+                data['unclear'] = text
+                result = check_quality(data, SOURCE_INPUTS)
+                self.assertNotIn('ungrounded_names', result['reasons'])
+                self.assertEqual(result['flags']['ungrounded_names'], [])
+
+    def test_possessive_names_are_normalized_before_grounding(self):
+        data = valid_output()
+        data['unclear'] = "Anna Smith's timetable remains available."
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertNotIn('ungrounded_names', result['reasons'])
+
+        for possessive in ("Zelensky's", 'Zelensky’s'):
+            with self.subTest(possessive=possessive):
+                data = valid_output()
+                data['unclear'] = f'{possessive} aide responded.'
+                result = check_quality(data, SOURCE_INPUTS)
+                self.assertIn('ungrounded_names', result['reasons'])
+                self.assertIn('Zelensky', result['flags']['ungrounded_names'])
+
+    def test_quoted_names_use_the_same_grounding_rules(self):
+        data = valid_output()
+        data['unclear'] = '"Anna Smith" responded.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertNotIn('ungrounded_names', result['reasons'])
+
+        data = valid_output()
+        data['unclear'] = '"Zelensky" responded.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertIn('ungrounded_names', result['reasons'])
+        self.assertIn('Zelensky', result['flags']['ungrounded_names'])
+
+    def test_dotted_acronyms_match_plain_and_dotted_source_forms(self):
+        sources = copy.deepcopy(SOURCE_INPUTS)
+        sources[0]['excerpt'] += ' U.S. officials met after the vote.'
+        data = valid_output()
+        data['unclear'] = 'U.S. officials met.'
+        result = check_quality(data, sources)
+        self.assertNotIn('ungrounded_names', result['reasons'])
+
+        sources = copy.deepcopy(SOURCE_INPUTS)
+        sources[0]['excerpt'] += ' US officials met after the vote.'
+        data = valid_output()
+        data['unclear'] = 'U.S.'
+        result = check_quality(data, sources)
+        self.assertNotIn('ungrounded_names', result['reasons'])
+
+        data = valid_output()
+        data['unclear'] = 'N.A.T.O.'
+        result = check_quality(data, sources)
+        self.assertIn('ungrounded_names', result['reasons'])
+        self.assertIn('NATO', result['flags']['ungrounded_names'])
+
+    def test_lowercase_ordinary_words_do_not_ground_acronyms(self):
+        cases = (
+            ('us', ('U.S.', 'US')),
+            ('or', ('OR',)),
+        )
+        for source_word, acronyms in cases:
+            for acronym in acronyms:
+                with self.subTest(source_word=source_word, acronym=acronym):
+                    sources = copy.deepcopy(SOURCE_INPUTS)
+                    sources[0]['excerpt'] += f' Officials used only {source_word} here.'
+                    data = valid_output()
+                    data['unclear'] = acronym
+                    result = check_quality(data, sources)
+                    self.assertIn('ungrounded_names', result['reasons'])
+                    expected = 'US' if acronym == 'U.S.' else acronym
+                    self.assertIn(expected, result['flags']['ungrounded_names'])
+
+        sources = copy.deepcopy(SOURCE_INPUTS)
+        sources[0]['excerpt'] += ' Someone told us officials met.'
+        data = valid_output()
+        data['unclear'] = 'U.S. officials met.'
+        result = check_quality(data, sources)
+        self.assertIn('ungrounded_names', result['reasons'])
+        self.assertIn('US', result['flags']['ungrounded_names'])
+
+    def test_uppercase_and_dotted_source_forms_ground_acronyms(self):
+        for source_form in ('US', 'U.S.', 'U.S'):
+            with self.subTest(source_form=source_form):
+                sources = copy.deepcopy(SOURCE_INPUTS)
+                sources[0]['excerpt'] += f' {source_form} officials met.'
+                data = valid_output()
+                data['unclear'] = 'US'
+                result = check_quality(data, sources)
+                self.assertNotIn('ungrounded_names', result['reasons'])
+
+        sources = copy.deepcopy(SOURCE_INPUTS)
+        sources[0]['excerpt'] += ' N.A.T.O. officials met.'
+        data = valid_output()
+        data['unclear'] = 'NATO'
+        self.assertNotIn('ungrounded_names', check_quality(data, sources)['reasons'])
+
+    def test_hyphenated_name_checks_each_part(self):
+        data = valid_output()
+        data['unclear'] = 'Officials thanked Smith-Zelensky yesterday.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertIn('ungrounded_names', result['reasons'])
+        self.assertIn('Zelensky', result['flags']['ungrounded_names'])
+        self.assertNotIn('Smith', result['flags']['ungrounded_names'])
+
+        data = valid_output()
+        data['unclear'] = 'Former-lawmakers reviewed the plan.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertNotIn('ungrounded_names', result['reasons'])
+
+        data = valid_output()
+        data['unclear'] = 'Smith-Zelensky responded.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertIn('Zelensky', result['flags']['ungrounded_names'])
+
+        for text in (
+            'Long-term planning continued.',
+            'Short-term planning continued.',
+            'Well-known planning continued.',
+            'Full-scale planning continued.',
+        ):
+            with self.subTest(text=text):
+                data = valid_output()
+                data['unclear'] = text
+                result = check_quality(data, SOURCE_INPUTS)
+                self.assertNotIn('ungrounded_names', result['reasons'])
+
+    def test_multiword_names_can_be_grounded_across_source_sentences(self):
+        sources = copy.deepcopy(SOURCE_INPUTS)
+        sources[0]['excerpt'] = sources[0]['excerpt'].replace(
+            'Mayor Anna Smith supported the decision.',
+            'Mayor Anna supported the decision. Smith reviewed the plan.',
+        )
+        sources[1]['excerpt'] = sources[1]['excerpt'].replace('Anna Smith said', 'Anna said')
+        data = valid_output()
+        data['unclear'] = 'Anna Smith responded.'
+        result = check_quality(data, sources)
+        self.assertNotIn('ungrounded_names', result['reasons'])
+
+        data = valid_output()
+        data['unclear'] = 'Anna Macron responded.'
+        result = check_quality(data, sources)
+        self.assertIn('ungrounded_names', result['reasons'])
+        self.assertIn('Anna Macron', result['flags']['ungrounded_names'])
 
     def test_sentence_initial_words_and_grounded_single_names_pass(self):
         sources = copy.deepcopy(SOURCE_INPUTS)
@@ -164,7 +376,7 @@ class BriefQualityTests(SimpleTestCase):
 
     def test_sentence_initial_calendar_and_group_words_are_not_names(self):
         words = (
-            'Tuesday', 'Company', 'Government', 'Team', 'Officials', 'Police', 'Ministry',
+            'Tuesday', 'Company', 'Government', 'Team', 'Officials', 'Police', 'Ministry', 'Talks',
         )
         for word in words:
             for text in (f'{word} responded.', f'The {word} responded.'):
@@ -178,6 +390,14 @@ class BriefQualityTests(SimpleTestCase):
         data['unclear'] = 'He said Government Officials responded.'
         result = check_quality(data, SOURCE_INPUTS)
         self.assertNotIn('ungrounded_names', result['reasons'])
+
+    def test_time_abbreviations_are_not_names(self):
+        for text in ('A.M. briefings continued.', 'P.M. briefings continued.'):
+            with self.subTest(text=text):
+                data = valid_output()
+                data['unclear'] = text
+                result = check_quality(data, SOURCE_INPUTS)
+                self.assertNotIn('ungrounded_names', result['reasons'])
 
     def test_group_word_suppression_still_checks_real_names(self):
         data = valid_output()
@@ -216,6 +436,24 @@ class BriefQualityTests(SimpleTestCase):
                 data['unclear'] = text
                 self.assertIn(reason, check_quality(data, SOURCE_INPUTS)['reasons'])
 
+    def test_banned_phrase_flag_contains_matched_text(self):
+        data = valid_output()
+        data['unclear'] = 'according to reports'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertIn('banned_phrase', result['reasons'])
+        self.assertIn('according to reports', result['flags']['banned_phrases'])
+        self.assertIn('according_to_reports', result['scores']['banned_phrases'])
+
+    def test_flags_are_first_seen_deduped_and_capped(self):
+        names = ['Zelensky', 'Zelensky'] + [f'Examplename{index}' for index in range(11)]
+        data = valid_output()
+        data['unclear'] = 'Officials thanked ' + ', '.join(names) + '.'
+        result = check_quality(data, SOURCE_INPUTS)
+        self.assertEqual(result['scores']['ungrounded_name_count'], len(names))
+        self.assertEqual(len(result['flags']['ungrounded_names']), MAX_FLAGS)
+        self.assertEqual(result['flags']['ungrounded_names'][0], 'Zelensky')
+        self.assertEqual(result['flags']['ungrounded_names'].count('Zelensky'), 1)
+
     def test_non_english_output_is_rejected(self):
         data = valid_output()
         data['summary'] = 'casa ' * 120
@@ -230,6 +468,55 @@ class BriefQualityTests(SimpleTestCase):
         data = valid_output()
         data['headline'] = SOURCE_INPUTS[0]['title']
         self.assertIn('duplicate_headline', check_quality(data, SOURCE_INPUTS)['reasons'])
+
+
+class BriefPromptTests(SimpleTestCase):
+    def test_v2_prompt_uses_quality_limits(self):
+        self.assertEqual(PROMPT_VERSION, 'v2')
+        self.assertIn('8 or more consecutive words', SYSTEM_PROMPT)
+        self.assertIn('100–220', SYSTEM_PROMPT)
+        self.assertIn('Aim near 160', SYSTEM_PROMPT)
+        self.assertNotIn('write less, never pad', SYSTEM_PROMPT)
+        self.assertIn('string, 100-220 words', SCHEMA_HINT)
+
+    def test_prior_quality_adds_only_structured_rejection_feedback(self):
+        prior_quality = {
+            'ok': False,
+            'reasons': ['ungrounded_names', 'copied_shingle'],
+            'flags': {
+                'ungrounded_names': ['Zelensky'],
+                'copied_shingles': ['city council approves housing plan after lengthy public'],
+                'ungrounded_numbers': [],
+                'banned_phrases': ['according to reports'],
+            },
+            'rejected_draft': {
+                'headline': 'Previous rejected headline',
+                'summary': 'Previous rejected summary',
+                'differences': ['Previous rejected difference'],
+                'unclear': 'Previous rejected unclear text',
+            },
+        }
+        prompt = build_user_prompt([], prior_quality=prior_quality)
+        self.assertIn('Previous attempt was rejected by automatic checks.', prompt)
+        self.assertIn('Rejection reasons: ungrounded_names, copied_shingle', prompt)
+        self.assertIn('Flagged names: Zelensky', prompt)
+        self.assertIn('Flagged copied phrases: city council approves housing plan', prompt)
+        self.assertIn('Flagged banned phrases: according to reports', prompt)
+        self.assertNotIn('Flagged numbers:', prompt)
+        self.assertNotIn('rejected_draft', prompt)
+        self.assertNotIn('Previous rejected', prompt)
+
+        for value in (
+            None,
+            {'ok': True, 'reasons': []},
+            {'ok': False, 'reasons': []},
+            {'ok': False, 'reasons': ['llm_error']},
+        ):
+            with self.subTest(prior_quality=value):
+                self.assertNotIn(
+                    'Previous attempt',
+                    build_user_prompt([], prior_quality=value),
+                )
 
 
 class LLMClientTests(SimpleTestCase):
@@ -636,7 +923,7 @@ class BriefGeneratorTests(TestCase):
         self.assertTrue(brief.is_indexable)
         self.assertEqual((brief.tokens_in, brief.tokens_out), (100, 50))
         self.assertEqual((brief.provider, brief.model), ('openai', 'gpt-6-luna'))
-        self.assertEqual(brief.prompt_version, 'v1')
+        self.assertEqual(brief.prompt_version, 'v2')
 
     def test_language_gate(self):
         self._cluster(3, language='es')
@@ -689,6 +976,7 @@ class BriefGeneratorTests(TestCase):
         self._add_story(cluster, 'NPR')
         stats, mocked = self._generate()
         self.assertEqual(mocked.call_count, 1)
+        self.assertNotIn('Previous attempt', mocked.call_args.args[1])
         brief.refresh_from_db()
         self.assertEqual(brief.regen_count, 1)
         self.assertEqual(brief.generated_source_count, 5)
@@ -734,18 +1022,22 @@ class BriefGeneratorTests(TestCase):
         self._add_story(cluster, 'CNN')
         self._add_story(cluster, 'NPR')
         data = valid_output()
-        data['summary'] += ' City council approves housing plan after.'
-        with patch('news.briefs.generate.generate_json', return_value=(
-            data, {'tokens_in': 10, 'tokens_out': 5, 'calls': 2}, 'gemini', 'gemini-3.1-flash-lite',
-        )):
-            stats = generate_briefs()
+        data['summary'] += ' City council approves housing plan after lengthy public.'
+        with self.assertLogs('news.briefs.generate', level='WARNING') as logs:
+            with patch('news.briefs.generate.generate_json', return_value=(
+                data, {'tokens_in': 10, 'tokens_out': 5, 'calls': 2}, 'gemini', 'gemini-3.1-flash-lite',
+            )):
+                stats = generate_briefs()
         brief.refresh_from_db()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn('brief_rejected ', logs.output[0])
         self.assertEqual(stats['rejected'], 1)
         self.assertEqual(stats['calls'], 2)
         self.assertEqual(brief.status, 'ok')
         self.assertEqual(brief.summary, old_summary)
         self.assertEqual(brief.quality, old_quality)
         self.assertEqual(brief.headline, old_headline)
+        self.assertNotIn('rejected_draft', brief.quality)
         self.assertTrue(brief.is_indexable)
         self.assertEqual(brief.generated_source_count, 3)
         self.assertEqual(brief.regen_count, 1)
@@ -999,17 +1291,92 @@ class BriefGeneratorTests(TestCase):
     def test_rejected_copied_output_is_not_stored_on_brief(self):
         self._cluster(3)
         data = valid_output()
-        data['summary'] += ' City council approves housing plan after.'
-        with patch('news.briefs.generate.generate_json', return_value=(
-            data, {'tokens_in': 10, 'tokens_out': 5, 'estimated': False}, 'openai', 'gpt-6-luna',
-        )):
-            stats = generate_briefs()
+        copied_phrase = 'City council approves housing plan after lengthy public'
+        data['summary'] += f'\n\n{copied_phrase}.\nsk-secret456'
+        with self.assertLogs('news.briefs.generate', level='WARNING') as logs:
+            with patch('news.briefs.generate.generate_json', return_value=(
+                data, {'tokens_in': 10, 'tokens_out': 5, 'estimated': False}, 'openai', 'gpt-6-luna',
+            )):
+                stats = generate_briefs()
         brief = StoryBrief.objects.get()
         self.assertEqual(stats['rejected'], 1)
         self.assertEqual(brief.status, 'rejected')
         self.assertEqual(brief.headline, '')
         self.assertEqual(brief.summary, '')
+        self.assertEqual(brief.differences, [])
+        self.assertEqual(brief.unclear, '')
         self.assertIn('copied_shingle', brief.quality['reasons'])
+        self.assertTrue(brief.quality['flags']['copied_shingles'])
+        self.assertIn(copied_phrase, brief.quality['rejected_draft']['summary'])
+        self.assertEqual(brief.quality['rejected_draft']['headline'], data['headline'])
+        self.assertEqual(brief.quality['rejected_draft']['differences'], data['differences'])
+
+        self.assertEqual(len(logs.output), 1)
+        logged = logs.output[0]
+        self.assertIn('brief_rejected ', logged)
+        self.assertIn(data['headline'], logged)
+        self.assertIn(copied_phrase.casefold(), logged)
+        self.assertNotIn('sk-secret456', logged)
+        self.assertIn('[redacted]', logged)
+        payload = json.loads(logged.split('brief_rejected ', 1)[1])
+        self.assertEqual(payload['headline'], data['headline'])
+        self.assertNotIn('\n', payload['summary'])
+        self.assertNotIn('sk-secret456', payload['summary'])
+        self.assertIn('[redacted]', payload['summary'])
+        self.assertIn(
+            copied_phrase.casefold(),
+            payload['flags']['copied_shingles'],
+        )
+
+    def test_rejected_retry_prompt_contains_stored_quality_feedback(self):
+        self._cluster(3)
+        rejected = valid_output()
+        rejected['unclear'] = 'Zelensky responded.'
+        rejected_response = (
+            rejected,
+            {'tokens_in': 10, 'tokens_out': 5, 'estimated': False, 'calls': 1},
+            'openai',
+            'gpt-6-luna',
+        )
+        with self.assertLogs('news.briefs.generate', level='WARNING'):
+            with patch('news.briefs.generate.generate_json', return_value=rejected_response) as first:
+                generate_briefs()
+        first_prompt = first.call_args.args[1]
+        self.assertNotIn('Previous attempt', first_prompt)
+
+        brief = StoryBrief.objects.get()
+        self.assertEqual(brief.status, 'rejected')
+        self.assertIn('Zelensky', brief.quality['flags']['ungrounded_names'])
+        StoryBrief.objects.filter(pk=brief.pk).update(
+            next_attempt_at=timezone.now() - timedelta(minutes=1),
+        )
+        with patch('news.briefs.generate.generate_json', return_value=self._response()) as second:
+            generate_briefs()
+        second_prompt = second.call_args.args[1]
+        self.assertIn('Previous attempt was rejected by automatic checks.', second_prompt)
+        self.assertIn('Rejection reasons: ungrounded_names', second_prompt)
+        self.assertIn('Flagged names: Zelensky', second_prompt)
+        self.assertNotIn('rejected_draft', second_prompt)
+        self.assertNotIn(rejected['headline'], second_prompt)
+        self.assertNotIn(rejected['summary'], second_prompt)
+        brief.refresh_from_db()
+        self.assertEqual(brief.status, 'ok')
+
+    def test_llm_error_retry_prompt_has_no_rejection_feedback(self):
+        self._cluster(3)
+        with self.assertLogs('news.briefs.generate', level='ERROR'):
+            with patch('news.briefs.generate.generate_json', side_effect=LLMError('failure')):
+                generate_briefs()
+        brief = StoryBrief.objects.get()
+        self.assertEqual(brief.quality['reasons'], ['llm_error'])
+        self.assertNotIn('rejected_draft', brief.quality)
+        StoryBrief.objects.filter(pk=brief.pk).update(
+            next_attempt_at=timezone.now() - timedelta(minutes=1),
+        )
+        with patch('news.briefs.generate.generate_json', return_value=self._response()) as retry:
+            generate_briefs()
+        self.assertEqual(retry.call_count, 1)
+        self.assertNotIn('Previous attempt', retry.call_args.args[1])
 
     def test_retry_window_rollover_resets_sparse_attempt_count(self):
         self._cluster(3)

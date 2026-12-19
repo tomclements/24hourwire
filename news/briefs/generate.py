@@ -1,6 +1,7 @@
 """Match live clusters to persistent briefs and generate within hard limits."""
 
 import hashlib
+import json
 import logging
 import os
 import time
@@ -282,8 +283,21 @@ def _record_usage(result, stats, day):
     )
 
 
+def _retry_feedback(task):
+    """Return stored quality feedback only for a scheduled rejected-brief retry."""
+    if task.is_regen or task.brief is None or task.brief.status != 'rejected':
+        return None
+    quality = task.brief.quality
+    if not isinstance(quality, dict) or quality.get('ok') is not False:
+        return None
+    reasons = quality.get('reasons')
+    if not isinstance(reasons, list) or not reasons or reasons == ['llm_error']:
+        return None
+    return quality
+
+
 def _run_task(task, timeout=30):
-    user = build_user_prompt(task.stories)
+    user = build_user_prompt(task.stories, prior_quality=_retry_feedback(task))
     usage = {}
     calls = 0
     try:
@@ -320,6 +334,28 @@ def _run_task(task, timeout=30):
     }
 
 
+def _log_rejected_draft(task, data, quality):
+    """Log one bounded, redacted JSON record without exposing provider secrets."""
+    def clean_text(value):
+        value = value if isinstance(value, str) else ''
+        return ' '.join(redact_text(value).split())
+
+    data = data if isinstance(data, dict) else {}
+    raw_differences = data.get('differences')
+    differences = raw_differences if isinstance(raw_differences, list) else []
+    record = {
+        'cluster': task.cluster_id,
+        'brief': task.brief.pk if task.brief else None,
+        'reasons': quality.get('reasons', []),
+        'flags': quality.get('flags', {}),
+        'headline': clean_text(data.get('headline')),
+        'summary': clean_text(data.get('summary')),
+        'differences': [clean_text(item) for item in differences],
+        'unclear': clean_text(data.get('unclear')),
+    }
+    logger.warning('brief_rejected ' + json.dumps(record, ensure_ascii=False))
+
+
 def _store_result(result, stats, now):
     task = result['task']
     brief = task.brief
@@ -330,6 +366,8 @@ def _store_result(result, stats, now):
         return
 
     quality = result.get('quality')
+    if quality is not None and not quality.get('ok') and not result.get('error'):
+        _log_rejected_draft(task, result.get('data'), quality)
     failed_regen = task.is_regen and (
         bool(result.get('error')) or (quality is not None and not quality['ok'])
     )
@@ -367,27 +405,36 @@ def _store_result(result, stats, now):
         brief.is_indexable = False
         stats['failed'] += 1
     else:
-        data = result['data']
-        quality = result['quality']
+        data = result['data'] if isinstance(result.get('data'), dict) else {}
+        quality = dict(result['quality'])
         brief.provider = result['provider'] or ''
         brief.model = result['model'] or ''
         if result['provider'] == 'gemini':
             stats['provider_fallback'] += 1
 
+        headline = data.get('headline') if isinstance(data.get('headline'), str) else ''
+        summary = data.get('summary') if isinstance(data.get('summary'), str) else ''
+        differences = data.get('differences') if isinstance(data.get('differences'), list) else []
+        unclear = data.get('unclear') if isinstance(data.get('unclear'), str) else ''
         brief.generated_source_count = task.cluster_source_count
         brief.quality = quality
         if quality['ok']:
-            headline = data.get('headline') if isinstance(data.get('headline'), str) else ''
             brief.headline = headline[:110]
             brief.slug = slugify(headline)[:160]
-            brief.summary = data.get('summary') if isinstance(data.get('summary'), str) else ''
-            brief.differences = data.get('differences') if isinstance(data.get('differences'), list) else []
-            brief.unclear = data.get('unclear') if isinstance(data.get('unclear'), str) else ''
+            brief.summary = summary
+            brief.differences = differences
+            brief.unclear = unclear
             brief.status = 'ok'
             brief.last_error = ''
             brief.next_attempt_at = None
             stats['ok'] += 1
         else:
+            quality['rejected_draft'] = {
+                'headline': headline,
+                'summary': summary[:4000],
+                'differences': differences,
+                'unclear': unclear,
+            }
             brief.status = 'rejected'
             brief.last_error = '; '.join(quality['reasons'])[:2000]
             brief.next_attempt_at = _backoff(brief.attempts, now)
@@ -550,7 +597,7 @@ def generate_briefs(language=None, max_calls=None, dry_run=False, time_box=None)
             entry['reported_skipped'] = True
 
         if task is not None:
-            user = build_user_prompt(task.stories)
+            user = build_user_prompt(task.stories, prior_quality=_retry_feedback(task))
             task.estimated_input_tokens = (len(SYSTEM_PROMPT) + len(user) + len(SCHEMA_HINT) + 3) // 4
 
     planned = tasks[:max(0, initial_remaining // 2)] if dry_run else tasks
