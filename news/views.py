@@ -273,6 +273,12 @@ def _home_impl(request):
         status='active',
         ends_at__gt=now,
     ).order_by('?').first()
+    promo_poll = Poll.objects.filter(
+        language=language,
+        is_active=True,
+        status='active',
+        ends_at__gt=now,
+    ).order_by('-created_at').first()
 
     grouped = {}
     import random
@@ -362,6 +368,7 @@ def _home_impl(request):
         'source_filter': selected_sources_param or 'default',
         'active_topics': active_topics,
         'active_poll': active_poll,
+        'promo_poll': promo_poll,
         'most_covered': most_covered_stories[:8],  # Top 8 for dedicated homepage section
         'gift_reads': get_gift_reads_context() if language == 'en' else None,
         'source_choices': source_choices,

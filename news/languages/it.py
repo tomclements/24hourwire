@@ -439,6 +439,7 @@ UI_STRINGS = {
     'footer_x': 'su X',
     'footer_community': 'Community',
     'footer_polls': 'Sondaggi',
+    'poll_promo_cta': 'Vota ora',
     'footer_legal': 'Note legali',
     'footer_terms_of_service': 'Termini di servizio',
     'footer_copyright_policy': 'Politica sui diritti d\'autore',

@@ -669,6 +669,7 @@ UI_STRINGS = {
     'footer_x': 'on X',
     'footer_community': 'Community',
     'footer_polls': 'Polls',
+    'poll_promo_cta': 'Vote now',
     'footer_legal': 'Legal',
     'footer_terms_of_service': 'Terms of Service',
     'footer_copyright_policy': 'Copyright Policy',
