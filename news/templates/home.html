@@ -86,6 +86,14 @@
 {% endblock %}
 
 {% block content %}
+    {% if promo_poll %}
+    <a class="polls-promo" href="/polls/?lang={{ language }}" data-poll-id="{{ promo_poll.id }}">
+        <span class="polls-promo-badge">{{ t.footer_polls }}</span>
+        <span class="polls-promo-question" dir="auto">{{ promo_poll.question }}</span>
+        <span class="polls-promo-cta">{{ t.poll_promo_cta|default:"Vote now" }} &rarr;</span>
+    </a>
+    {% endif %}
+
     {# Ongoing Coverage: Topic Hub Cards — cached for 5 min, varies by language #}
     {% cache 300 topics_section language %}
     {% if active_topics %}

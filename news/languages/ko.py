@@ -427,6 +427,7 @@ UI_STRINGS = {
     'footer_x': 'X에서',
     'footer_community': '커뮤니티',
     'footer_polls': '투표',
+    'poll_promo_cta': '투표하기',
     'footer_legal': '법적 정보',
     'footer_terms_of_service': '서비스 약관',
     'footer_copyright_policy': '저작권 정책',

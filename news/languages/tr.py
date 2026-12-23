@@ -428,6 +428,7 @@ UI_STRINGS = {
     'footer_x': 'X\'te',
     'footer_community': 'Topluluk',
     'footer_polls': 'Anketler',
+    'poll_promo_cta': 'Şimdi oy ver',
     'footer_legal': 'Yasal',
     'footer_terms_of_service': 'Hizmet şartları',
     'footer_copyright_policy': 'Telif hakkı politikası',

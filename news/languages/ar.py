@@ -443,6 +443,7 @@ UI_STRINGS = {
     'footer_x': 'على X',
     'footer_community': 'المجتمع',
     'footer_polls': 'استطلاعات الرأي',
+    'poll_promo_cta': 'صوّت الآن',
     'footer_legal': 'قانوني',
     'footer_terms_of_service': 'شروط الخدمة',
     'footer_copyright_policy': 'سياسة حقوق النشر',

@@ -397,6 +397,7 @@ UI_STRINGS = {
     'footer_x': '在 X 上',
     'footer_community': '社区',
     'footer_polls': '投票',
+    'poll_promo_cta': '立即投票',
     'footer_legal': '法律信息',
     'footer_terms_of_service': '服务条款',
     'footer_copyright_policy': '版权政策',
