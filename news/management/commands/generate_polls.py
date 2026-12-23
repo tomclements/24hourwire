@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Generate poll candidates daily using OpenAI for all 13 languages.
+"""Generate and publish community polls daily for all 13 languages.
 
 Usage:
     python manage.py generate_polls
@@ -17,15 +17,98 @@ Environment:
 
 import json
 import os
+import re
 from datetime import datetime, timedelta
 
 from django.core.management.base import BaseCommand
+from django.db.models import Q
 from django.utils import timezone
 from django.core.mail import send_mail
 from django.conf import settings
 
 from news.models import Poll, Story, PollGenerationConfig
 from news.languages import LANGUAGE_NAMES, SUPPORTED_LANGUAGES
+
+
+MAX_ACTIVE_POLLS_PER_LANGUAGE = 5
+_PLACEHOLDER_VALUES = {'tbd', 'n/a', 'placeholder', 'lorem ipsum'}
+_PLACEHOLDER_OPTION_RE = re.compile(r'^(?:option|opción)\s*[1-9]$')
+
+
+def _is_placeholder(text):
+    """Return whether stripped text is generic placeholder content."""
+    stripped = text.strip().rstrip('.:!?').strip()
+    normalized = stripped.casefold()
+    return (
+        stripped == 'TODO'
+        or 'lorem ipsum' in normalized
+        or normalized in _PLACEHOLDER_VALUES
+        or bool(_PLACEHOLDER_OPTION_RE.fullmatch(normalized))
+    )
+
+
+def _clean_poll(item):
+    """Return a validated, normalized poll dictionary, or None if invalid."""
+    if not isinstance(item, dict):
+        return None
+
+    question = item.get('question')
+    if not isinstance(question, str):
+        return None
+    question = question.strip()
+    if not question or len(question) > 300 or _is_placeholder(question):
+        return None
+
+    raw_options = item.get('options')
+    if not isinstance(raw_options, list):
+        return None
+
+    options = []
+    seen_options = set()
+    for option in raw_options:
+        if not isinstance(option, str):
+            return None
+        option = option.strip()
+        if not option or len(option) > 120 or _is_placeholder(option):
+            return None
+        option_key = option.casefold()
+        if option_key not in seen_options:
+            seen_options.add(option_key)
+            options.append(option)
+
+    if not 2 <= len(options) <= 4:
+        return None
+
+    cleaned = dict(item)
+    cleaned['question'] = question
+    cleaned['options'] = options
+
+    poll_type = cleaned.get('poll_type', 'topical')
+    if poll_type not in [choice[0] for choice in Poll.POLL_TYPE_CHOICES]:
+        poll_type = 'topical'
+    cleaned['poll_type'] = poll_type
+
+    translation = cleaned.get('english_translation')
+    if isinstance(translation, str):
+        cleaned['english_translation'] = translation.strip()[:300]
+    else:
+        cleaned.pop('english_translation', None)
+
+    duration = cleaned.get('suggested_duration_days', 14)
+    try:
+        if isinstance(duration, bool):
+            raise ValueError
+        duration = float(duration)
+        if not duration.is_integer():
+            raise ValueError
+        duration = int(duration)
+    except (TypeError, ValueError, OverflowError):
+        duration = 14
+    if duration <= 0 or duration > 60:
+        duration = 14
+    cleaned['suggested_duration_days'] = duration
+
+    return cleaned
 
 
 SYSTEM_PROMPT = """You are an expert poll designer for 24HourWire, a global, privacy-focused news aggregator that values neutrality, clarity, and engagement across many languages and cultures.
@@ -50,9 +133,9 @@ Output ONLY valid JSON in this exact structure (no markdown, no extra text):
   {
     "language": "es",
     "question": "La pregunta en español aquí",
-    "options": ["Opción 1", "Opción 2", "Opción 3"],
+    "options": ["Sí", "No", "No estoy seguro"],
     "poll_type": "fun" | "topical" | "opinion" | "lifestyle" | "sports" | "culture",
-    "english_translation": "English version of the question for review",
+    "english_translation": "English version of the question",
     "suggested_duration_days": 14
   }
 ]
@@ -82,7 +165,7 @@ Return only the JSON array."""
 
 
 class Command(BaseCommand):
-    help = 'Generate poll candidates using OpenAI for all supported languages'
+    help = 'Generate and publish community polls for all supported languages'
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -212,6 +295,8 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.ERROR(
                     f"  Failed after 3 attempts for {lang}: {last_error}"
                 ))
+                if not dry_run:
+                    self._rotate_active_polls(lang)
                 continue
             
             for poll_data in polls_data:
@@ -247,8 +332,9 @@ class Command(BaseCommand):
                     options=poll_data['options'],
                     poll_type=poll_data.get('poll_type', 'topical'),
                     english_translation=english_translation,
-                    status='pending_review',
-                    is_active=False,
+                    status='active',
+                    is_active=True,
+                    starts_at=timezone.now(),
                     ends_at=ends_at,
                     source='auto',
                 )
@@ -258,13 +344,25 @@ class Command(BaseCommand):
                     f"  Created: {poll.question[:60]}..."
                 ))
 
+            if not dry_run:
+                self._rotate_active_polls(lang)
+
         self.stdout.write(self.style.SUCCESS(
             f"\nDone! Created {total_created} polls, {total_errors} errors."
         ))
 
-        # Send email notification only when actual new polls were created
-        if total_created > 0 and not dry_run:
-            self._send_notification_email(total_created, total_errors, created_polls)
+        # Notify only about created polls that remain active after rotation.
+        active_created_polls = []
+        if created_polls and not dry_run:
+            active_created_polls = list(Poll.objects.filter(
+                id__in=[poll.id for poll in created_polls],
+                status='active',
+                is_active=True,
+            ))
+        if active_created_polls:
+            self._send_notification_email(
+                len(active_created_polls), total_errors, active_created_polls
+            )
 
     def _get_recent_topics(self, language):
         """Get recent story titles as topical inspiration."""
@@ -298,8 +396,43 @@ class Command(BaseCommand):
             lines.append(f"- {p.question[:100]}")
         return "\n".join(lines)
 
+    def _rotate_active_polls(self, language):
+        """Expire stale polls and rotate oldest automatic polls above the cap."""
+        now = timezone.now()
+        active_polls = Poll.objects.filter(
+            language=language,
+            status='active',
+            is_active=True,
+        )
+
+        expired_count = active_polls.filter(
+            ends_at__isnull=False,
+            ends_at__lte=now,
+        ).update(status='expired', is_active=False)
+
+        active_polls = active_polls.filter(
+            Q(ends_at__isnull=True) | Q(ends_at__gt=now)
+        )
+        overflow = active_polls.count() - MAX_ACTIVE_POLLS_PER_LANGUAGE
+        if overflow > 0:
+            expire_ids = list(
+                active_polls.filter(source='auto')
+                .order_by('created_at', 'id')
+                .values_list('id', flat=True)[:overflow]
+            )
+            if expire_ids:
+                expired_count += Poll.objects.filter(
+                    id__in=expire_ids,
+                    source='auto',
+                ).update(status='expired', is_active=False, ends_at=now)
+
+        if expired_count:
+            self.stdout.write(self.style.WARNING(
+                f"  Expired {expired_count} active polls for {language}."
+            ))
+
     def _parse_response(self, raw_content):
-        """Parse OpenAI JSON response, handling common formatting issues."""
+        """Parse an LLM JSON response, handling common formatting issues."""
         # Strip markdown code fences if present
         content = raw_content.strip()
         if content.startswith('```json'):
@@ -318,27 +451,18 @@ class Command(BaseCommand):
         if not isinstance(data, list):
             raise ValueError(f"Expected JSON array, got {type(data).__name__}")
         
-        # Validate each poll
+        # Validate each poll independently so one bad item does not abort the run.
         valid_polls = []
         for item in data:
-            if not isinstance(item, dict):
-                continue
-            if 'question' not in item or 'options' not in item:
-                continue
-            if not isinstance(item['options'], list) or len(item['options']) < 2:
-                continue
-            # Normalize poll_type
-            pt = item.get('poll_type', 'topical')
-            if pt not in [c[0] for c in Poll.POLL_TYPE_CHOICES]:
-                pt = 'topical'
-            item['poll_type'] = pt
-            valid_polls.append(item)
+            cleaned = _clean_poll(item)
+            if cleaned is not None:
+                valid_polls.append(cleaned)
         
         return valid_polls
 
     def _send_notification_email(self, created_count, error_count, created_polls):
         """Send simple email notification to admin with poll summaries."""
-        subject = f"24HourWire: {created_count} new polls ready for review"
+        subject = f"24HourWire: {created_count} new polls published"
         
         poll_list = "\n".join(
             f"- [{p.language}] {p.question[:80]}"
@@ -348,18 +472,21 @@ class Command(BaseCommand):
             poll_list += f"\n... and {len(created_polls) - 10} more"
         
         body = (
-            f"{created_count} new poll candidates were generated and are ready for review.\n\n"
+            f"{created_count} new polls were generated and published automatically.\n\n"
             f"New polls:\n{poll_list}\n\n"
-            f"Review them here:\n"
-            f"https://24hourwire.news/polls/manage/?status=pending_review\n\n"
+            f"Staff can reject or expire any polls here:\n"
+            f"https://24hourwire.news/polls/manage/?status=active\n\n"
             f"Errors: {error_count}\n"
             f"Generated at: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}\n"
         )
         
-        from_email = getattr(settings, 'EMAIL_FROM', settings.EMAIL_HOST_USER)
+        from_email = (
+            getattr(settings, 'EMAIL_FROM', '')
+            or getattr(settings, 'EMAIL_HOST_USER', '')
+        )
         recipient = 'admin@24hourwire.news'
         
-        if not settings.EMAIL_HOST or not from_email:
+        if not getattr(settings, 'EMAIL_HOST', '') or not from_email:
             self.stdout.write(self.style.WARNING(
                 'Email settings not configured. Skipping notification.'
             ))

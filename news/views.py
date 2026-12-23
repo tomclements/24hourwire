@@ -1657,7 +1657,7 @@ def polls_manage(request):
                 subprocess.Popen(cmd, **popen_kwargs)
                 messages.success(
                     request,
-                    'Poll generation started in the background. Check pending review shortly.',
+                    'Poll generation started in the background. Check the active polls shortly.',
                 )
             except OSError as e:
                 messages.error(request, f'Failed to start poll generation: {e}')

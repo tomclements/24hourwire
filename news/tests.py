@@ -2828,78 +2828,377 @@ class PollFeedIntegrationTests(TestCase):
 
 class PollGenerationCommandTests(TestCase):
     """Tests for generate_polls management command."""
-    
-    def test_command_requires_openai_key(self):
-        """Command should fail gracefully without OPENAI_API_KEY."""
-        from io import StringIO
-        from django.core.management import call_command
-        
-        out = StringIO()
-        # Ensure key is not set
-        import os
-        original_key = os.environ.pop('OPENAI_API_KEY', None)
-        try:
-            call_command('generate_polls', stdout=out, stderr=out)
-            output = out.getvalue()
-            self.assertIn('OPENAI_API_KEY', output)
-        finally:
-            if original_key:
-                os.environ['OPENAI_API_KEY'] = original_key
-    
-    def test_command_respects_dry_run(self):
-        """Dry run should not create any polls."""
-        from io import StringIO
-        from django.core.management import call_command
+
+    def _run_generate(self, polls, *args):
+        """Run with an OpenAI-compatible mock and no external email or sleeps."""
         from news.management.commands.generate_polls import Command
-        
-        initial_count = Poll.objects.count()
-        out = StringIO()
-        
+
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = '[{"question": "Dry run test?", "options": ["A", "B"], "poll_type": "topical", "english_translation": "Dry run test?"}]'
-        
+        mock_response.choices[0].message.content = (
+            polls if isinstance(polls, str) else json.dumps(polls)
+        )
         mock_client = MagicMock()
         mock_client.chat.completions.create.return_value = mock_response
-        
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fake-key'}):
-            with patch.object(Command, '_create_client', return_value=(mock_client, 'test-model')):
-                call_command('generate_polls', '--dry-run', '--language', 'en', '--num', '1', stdout=out)
-        
+        out = StringIO()
+
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fake-key'}, clear=False):
+            for key in ('XAI_API_KEY', 'GROQ_API_KEY', 'GOOGLE_API_KEY'):
+                os.environ.pop(key, None)
+            with patch.object(
+                Command, '_create_client', return_value=(mock_client, 'test-model')
+            ), patch(
+                'news.management.commands.generate_polls.send_mail'
+            ) as mock_send_mail, patch('time.sleep'):
+                call_command('generate_polls', *args, stdout=out, stderr=out)
+
+        return out, mock_send_mail
+
+    def _create_active_poll(self, question, **overrides):
+        values = {
+            'language': 'en',
+            'question': question,
+            'options': ['A', 'B'],
+            'poll_type': 'topical',
+            'status': 'active',
+            'is_active': True,
+            'starts_at': timezone.now(),
+            'ends_at': timezone.now() + timedelta(days=7),
+            'source': 'auto',
+        }
+        values.update(overrides)
+        return Poll.objects.create(**values)
+
+    def test_command_requires_openai_key(self):
+        """Command should fail gracefully without an LLM API key."""
+        out = StringIO()
+        with patch.dict(os.environ, {}, clear=False):
+            for key in ('XAI_API_KEY', 'GROQ_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY'):
+                os.environ.pop(key, None)
+            call_command('generate_polls', stdout=out, stderr=out)
+
+        self.assertIn('OPENAI_API_KEY', out.getvalue())
+
+    def test_generated_poll_is_published_and_listed(self):
+        """Generated polls are immediately active and visible publicly."""
+        out, _ = self._run_generate(
+            [{
+                'question': 'Automatically published poll?',
+                'options': ['Yes', 'No'],
+                'poll_type': 'topical',
+                'suggested_duration_days': 14,
+            }],
+            '--language', 'en', '--num', '1',
+        )
+
+        poll = Poll.objects.get(question='Automatically published poll?')
+        self.assertEqual(poll.status, 'active')
+        self.assertTrue(poll.is_active)
+        self.assertIsNotNone(poll.starts_at)
+        self.assertEqual(poll.source, 'auto')
+        self.assertIn('Created 1 polls', out.getvalue())
+
+        response = self.client.get('/polls/?lang=en')
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, poll.question)
+
+    def test_command_respects_dry_run(self):
+        """Dry run should not create any polls."""
+        initial_count = Poll.objects.count()
+        out, mock_send_mail = self._run_generate(
+            [{
+                'question': 'Dry run test?',
+                'options': ['A', 'B'],
+                'poll_type': 'topical',
+                'english_translation': 'Dry run test?',
+            }],
+            '--dry-run', '--language', 'en', '--num', '1',
+        )
+
         self.assertEqual(Poll.objects.count(), initial_count)
         self.assertIn('DRY RUN', out.getvalue())
-    
+        mock_send_mail.assert_not_called()
+
     def test_command_skips_duplicate_questions(self):
         """Command should skip polls with duplicate questions."""
-        from io import StringIO
-        from django.core.management import call_command
-        from news.management.commands.generate_polls import Command
-        
-        # Create an existing poll
         Poll.objects.create(
             language='en',
             question='Duplicate test question?',
             options=['A', 'B'],
             status='pending_review',
         )
-        
         initial_count = Poll.objects.count()
-        out = StringIO()
-        
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = '[{"question": "Duplicate test question?", "options": ["A", "B"], "poll_type": "topical", "english_translation": "Duplicate test question?"}]'
-        
-        mock_client = MagicMock()
-        mock_client.chat.completions.create.return_value = mock_response
-        
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fake-key'}):
-            with patch.object(Command, '_create_client', return_value=(mock_client, 'test-model')):
-                call_command('generate_polls', '--language', 'en', '--num', '1', stdout=out)
-        
-        # Should not create a duplicate
+
+        out, _ = self._run_generate(
+            [{
+                'question': 'Duplicate test question?',
+                'options': ['A', 'B'],
+                'poll_type': 'topical',
+                'english_translation': 'Duplicate test question?',
+            }],
+            '--language', 'en', '--num', '1',
+        )
+
         self.assertEqual(Poll.objects.count(), initial_count)
         self.assertIn('Skipped duplicate', out.getvalue())
+
+    def test_response_validation_cleans_valid_polls_and_skips_bad_items(self):
+        """Invalid items are skipped while valid content is trimmed and deduped."""
+        polls = [
+            None,
+            {'question': 'Too many options?', 'options': ['A', 'B', 'C', 'D', 'E']},
+            {'question': 'Deduped options?', 'options': ['Yes', 'yes ', 'No']},
+            {'question': 'All duplicate options?', 'options': ['Same', ' same ', 'SAME']},
+            {'question': 'Long option?', 'options': ['x' * 121, 'No']},
+            {'question': 'q' * 301, 'options': ['Yes', 'No']},
+            {'question': '   ', 'options': ['Yes', 'No']},
+            {'question': 'Placeholder option?', 'options': ['Option 1', 'Real choice']},
+            {'question': 'TBD option?', 'options': ['Real choice', 'TBD']},
+            {'question': 'Does lorem ipsum belong here?', 'options': ['Yes', 'No']},
+            {'question': 'Non-string option?', 'options': ['Yes', 2]},
+            {'question': 'Empty option?', 'options': ['Yes', '  ']},
+            {'question': 'Non-list options?', 'options': 'Yes, No'},
+            {'question': 42, 'options': ['Yes', 'No']},
+            {
+                'question': '  Whitespace trimmed?  ',
+                'options': ['  First choice  ', ' Second choice '],
+            },
+        ]
+
+        self._run_generate(polls, '--language', 'en', '--num', '15')
+
+        self.assertEqual(Poll.objects.count(), 2)
+        deduped = Poll.objects.get(question='Deduped options?')
+        self.assertEqual(deduped.options, ['Yes', 'No'])
+        trimmed = Poll.objects.get(question='Whitespace trimmed?')
+        self.assertEqual(trimmed.options, ['First choice', 'Second choice'])
+
+    def test_todo_placeholder_is_case_sensitive(self):
+        """Todo is valid natural-language content, unlike an all-caps TODO."""
+        self._run_generate(
+            [
+                {'question': 'Todo is a valid option?', 'options': ['Todo', 'Nada']},
+                {'question': 'TODO is a placeholder option?', 'options': ['TODO', 'Other']},
+            ],
+            '--language', 'en', '--num', '2',
+        )
+
+        self.assertTrue(Poll.objects.filter(question='Todo is a valid option?').exists())
+        self.assertFalse(Poll.objects.filter(question='TODO is a placeholder option?').exists())
+
+    def test_translation_and_duration_are_normalized(self):
+        """Translations and durations are bounded before creating polls."""
+        before = timezone.now()
+        self._run_generate(
+            [
+                {
+                    'question': 'Pregunta con traducción larga?',
+                    'options': ['Sí', 'No'],
+                    'english_translation': '  ' + 'x' * 305,
+                    'suggested_duration_days': 0,
+                },
+                {
+                    'question': 'Pregunta con duración válida?',
+                    'options': ['Uno', 'Dos'],
+                    'english_translation': 123,
+                    'suggested_duration_days': '45',
+                },
+                {
+                    'question': 'Pregunta con duración decimal?',
+                    'options': ['Uno', 'Dos'],
+                    'suggested_duration_days': 7.0,
+                },
+            ],
+            '--language', 'es', '--num', '3',
+        )
+        after = timezone.now()
+
+        long_translation = Poll.objects.get(question='Pregunta con traducción larga?')
+        self.assertEqual(long_translation.english_translation, 'x' * 300)
+        self.assertGreaterEqual(long_translation.ends_at, before + timedelta(days=14))
+        self.assertLessEqual(long_translation.ends_at, after + timedelta(days=14))
+
+        valid_duration = Poll.objects.get(question='Pregunta con duración válida?')
+        self.assertEqual(valid_duration.english_translation, valid_duration.question)
+        self.assertGreaterEqual(valid_duration.ends_at, before + timedelta(days=45))
+        self.assertLessEqual(valid_duration.ends_at, after + timedelta(days=45))
+
+        decimal_duration = Poll.objects.get(question='Pregunta con duración decimal?')
+        self.assertGreaterEqual(decimal_duration.ends_at, before + timedelta(days=7))
+        self.assertLessEqual(decimal_duration.ends_at, after + timedelta(days=7))
+
+    def test_active_cap_expires_oldest_auto_polls_only(self):
+        """Rotation caps one language without expiring current manual polls."""
+        old_auto = []
+        base_created = timezone.now() - timedelta(days=10)
+        for index in range(4):
+            poll = self._create_active_poll(f'Old automatic poll {index}?')
+            Poll.objects.filter(pk=poll.pk).update(
+                created_at=base_created + timedelta(minutes=index)
+            )
+            poll.refresh_from_db()
+            old_auto.append(poll)
+
+        manual = self._create_active_poll('Current manual poll?', source='manual')
+        spanish = self._create_active_poll('Encuesta sin cambios?', language='es')
+        past_ends_at = timezone.now() - timedelta(minutes=1)
+        past = self._create_active_poll(
+            'Already past its end date?',
+            ends_at=past_ends_at,
+        )
+        new_polls = [
+            {'question': f'New automatic poll {index}?', 'options': ['Yes', 'No']}
+            for index in range(3)
+        ]
+
+        rotation_started = timezone.now()
+        self._run_generate(new_polls, '--language', 'en', '--num', '3')
+        rotation_finished = timezone.now()
+
+        self.assertEqual(
+            Poll.objects.filter(language='en', status='active', is_active=True).count(),
+            5,
+        )
+        for poll in old_auto[:3]:
+            poll.refresh_from_db()
+            self.assertEqual(poll.status, 'expired')
+            self.assertFalse(poll.is_active)
+            self.assertGreaterEqual(poll.ends_at, rotation_started)
+            self.assertLessEqual(poll.ends_at, rotation_finished)
+        old_auto[3].refresh_from_db()
+        self.assertEqual(old_auto[3].status, 'active')
+        self.assertTrue(old_auto[3].is_active)
+
+        manual.refresh_from_db()
+        self.assertEqual(manual.status, 'active')
+        self.assertTrue(manual.is_active)
+        spanish.refresh_from_db()
+        self.assertEqual(spanish.status, 'active')
+        self.assertTrue(spanish.is_active)
+        past.refresh_from_db()
+        self.assertEqual(past.status, 'expired')
+        self.assertFalse(past.is_active)
+        self.assertEqual(past.ends_at, past_ends_at)
+        self.assertEqual(
+            Poll.objects.filter(
+                question__startswith='New automatic poll ',
+                status='active',
+                is_active=True,
+            ).count(),
+            3,
+        )
+
+    def test_dry_run_does_not_rotate_existing_polls(self):
+        """Dry run leaves overdue and over-cap polls untouched."""
+        existing = [self._create_active_poll(
+            'Dry run overdue poll?',
+            ends_at=timezone.now() - timedelta(days=1),
+        )]
+        existing.extend(
+            self._create_active_poll(f'Dry run active poll {index}?')
+            for index in range(5)
+        )
+
+        out, _ = self._run_generate(
+            [{'question': 'Dry run generated poll?', 'options': ['Yes', 'No']}],
+            '--dry-run', '--language', 'en', '--num', '1',
+        )
+
+        self.assertIn('DRY RUN', out.getvalue())
+        self.assertEqual(Poll.objects.count(), 6)
+        for poll in existing:
+            poll.refresh_from_db()
+            self.assertEqual(poll.status, 'active')
+            self.assertTrue(poll.is_active)
+
+    def test_failed_generation_still_expires_stale_polls(self):
+        """A provider/parse failure does not prevent stale-poll rotation."""
+        past = self._create_active_poll(
+            'Stale after failed generation?',
+            ends_at=timezone.now() - timedelta(minutes=1),
+        )
+
+        out, _ = self._run_generate(
+            'not valid json', '--language', 'en', '--num', '1',
+        )
+
+        past.refresh_from_db()
+        self.assertEqual(past.status, 'expired')
+        self.assertFalse(past.is_active)
+        self.assertIn('Failed after 3 attempts', out.getvalue())
+
+    @override_settings(EMAIL_HOST='', EMAIL_HOST_USER='', EMAIL_FROM='')
+    def test_notification_is_skipped_without_email_configuration(self):
+        """Missing email settings skip notifications without raising."""
+        out, mock_send_mail = self._run_generate(
+            [{'question': 'No email configured?', 'options': ['Yes', 'No']}],
+            '--language', 'en', '--num', '1',
+        )
+
+        mock_send_mail.assert_not_called()
+        self.assertIn('Email settings not configured', out.getvalue())
+
+    @override_settings(
+        EMAIL_HOST='smtp.example.test',
+        EMAIL_HOST_USER='polls@example.test',
+        EMAIL_FROM='',
+    )
+    def test_notification_excludes_polls_rotated_off_in_same_run(self):
+        """Email count and poll list reflect post-rotation active polls only."""
+        polls = [
+            {'question': f'Email rotation poll {index}?', 'options': ['Yes', 'No']}
+            for index in range(7)
+        ]
+
+        out, mock_send_mail = self._run_generate(
+            polls, '--language', 'en', '--num', '7',
+        )
+
+        self.assertIn('Done! Created 7 polls', out.getvalue())
+        mock_send_mail.assert_called_once()
+        active = Poll.objects.filter(
+            question__startswith='Email rotation poll ',
+            status='active',
+            is_active=True,
+        )
+        expired = Poll.objects.filter(
+            question__startswith='Email rotation poll ',
+            status='expired',
+        )
+        self.assertEqual(active.count(), 5)
+        self.assertEqual(expired.count(), 2)
+
+        email = mock_send_mail.call_args.kwargs
+        self.assertEqual(email['subject'], '24HourWire: 5 new polls published')
+        self.assertIn('5 new polls were generated and published', email['message'])
+        for poll in active:
+            self.assertIn(poll.question, email['message'])
+        for poll in expired:
+            self.assertNotIn(poll.question, email['message'])
+
+    @override_settings(
+        EMAIL_HOST='smtp.example.test',
+        EMAIL_HOST_USER='polls@example.test',
+        EMAIL_FROM='',
+    )
+    def test_notification_describes_published_active_polls(self):
+        """Configured notifications announce publication, not review."""
+        _, mock_send_mail = self._run_generate(
+            [{'question': 'Email announcement?', 'options': ['Yes', 'No']}],
+            '--language', 'en', '--num', '1',
+        )
+
+        mock_send_mail.assert_called_once()
+        email = mock_send_mail.call_args.kwargs
+        self.assertEqual(email['subject'], '24HourWire: 1 new polls published')
+        self.assertIn('published', email['subject'])
+        self.assertNotIn('review', email['subject'].lower())
+        self.assertIn('generated and published automatically', email['message'])
+        self.assertIn(
+            'https://24hourwire.news/polls/manage/?status=active',
+            email['message'],
+        )
+        self.assertNotIn('ready for review', email['message'].lower())
 
 
 class PollAnalyticsTests(TestCase):
@@ -4340,6 +4639,7 @@ class PollsGenerateNowTests(TestCase):
         proc.communicate.assert_not_called()
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Poll generation started in the background.')
+        self.assertContains(response, 'Check the active polls shortly.')
 
     def test_non_staff_post_does_not_start_generate_now(self):
         with patch('subprocess.Popen') as mock_popen:
