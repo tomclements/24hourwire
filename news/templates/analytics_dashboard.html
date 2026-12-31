@@ -182,7 +182,7 @@
         {% endif %}
         
         <p style="color: var(--text-secondary); font-size: 0.85rem; margin-bottom: 16px;">
-            <span style="color: #16a34a; font-weight: 600;">&#9679;</span> Showing human visits only. Dashboard/analytics paths excluded.
+            <span style="color: #16a34a; font-weight: 600;">&#9679;</span> Counted visits are JS-confirmed, legacy non-bot, or non-browser events. New unconfirmed browser views and bots are excluded. Dashboard/analytics paths are excluded.
         </p>
 
         <!-- Summary Stats -->
@@ -209,12 +209,39 @@
             </div>
         </div>
 
+        <!-- JS confirmation, including explicit legacy handling -->
+        <div class="section">
+            <h2>Human Visit Confirmation</h2>
+            <table>
+                <thead>
+                    <tr><th>Period</th><th>Confirmed Human</th><th>Unconfirmed Non-bot</th><th>Legacy Non-bot (pre-beacon)</th></tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>Today</td>
+                        <td><strong>{{ confirmation_stats.today_confirmed }}</strong></td>
+                        <td>{{ confirmation_stats.today_unconfirmed }}</td>
+                        <td>{{ confirmation_stats.today_legacy }}</td>
+                    </tr>
+                    <tr>
+                        <td>Last 7 Days</td>
+                        <td><strong>{{ confirmation_stats.last_7_confirmed }}</strong></td>
+                        <td>{{ confirmation_stats.last_7_unconfirmed }}</td>
+                        <td>{{ confirmation_stats.last_7_legacy }}</td>
+                    </tr>
+                </tbody>
+            </table>
+            <p style="margin-top: 12px; font-size: 0.8rem; color: var(--text-secondary);">
+                Unconfirmed non-bot rows are visible here but excluded from counted visits. Legacy browser rows predate the beacon and cannot be confirmed; feed, widget, share, vote, and click events do not require confirmation.
+            </p>
+        </div>
+
         <!-- Bot vs Human Stats -->
         <div class="section">
             <h2>Bot Detection</h2>
             <table>
                 <thead>
-                    <tr><th>Period</th><th>Human Visits</th><th>Bot/Crawler Visits</th><th>Bot %</th></tr>
+                    <tr><th>Period</th><th>Counted Human / Non-bot</th><th>Bot/Crawler Visits</th><th>Bot %</th></tr>
                 </thead>
                 <tbody>
                     <tr>
@@ -353,7 +380,7 @@
                         <th>Path</th>
                         <th>Language</th>
                         <th>Country</th>
-                        <th>Bot?</th>
+                        <th>Status</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -368,7 +395,7 @@
                         <td>{{ event.path|truncatechars:50 }}</td>
                         <td>{{ event.language }}</td>
                         <td>{{ event.country_code|default:"—" }}</td>
-                        <td>{% if event.is_bot %}<span style="color: #dc2626; font-size: 0.75rem;">bot</span>{% else %}<span style="color: #16a34a; font-size: 0.75rem;">human</span>{% endif %}</td>
+                        <td>{% if event.js_confirmed %}<span style="color: #16a34a; font-size: 0.75rem;">confirmed</span>{% elif event.event_type == 'page_view' or event.event_type == 'poll_view' %}<span style="color: #64748b; font-size: 0.75rem;">legacy</span>{% else %}<span style="color: #16a34a; font-size: 0.75rem;">non-browser</span>{% endif %}</td>
                     </tr>
                     {% empty %}
                     <tr><td colspan="6" style="color: var(--text-secondary);">No events recorded yet</td></tr>

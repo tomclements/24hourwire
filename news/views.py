@@ -5,20 +5,21 @@ from django.conf import settings
 from django.shortcuts import render, redirect
 from django.core import signing
 from django.core.paginator import Paginator
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.safestring import mark_safe
-from django.views.decorators.cache import cache_page
+from django.views.decorators.cache import cache_page, never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.vary import vary_on_headers
-from django.views.decorators.http import condition
+from django.views.decorators.http import condition, require_POST
 from datetime import timedelta
 from django.contrib.auth import login, logout, authenticate
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib import messages
 from .models import Story, StoryCluster, StoryBriefLink, AnalyticsEvent, Topic, Poll, PollGenerationConfig
+from .analytics import BEACON_EVENT_TYPES, classify_request, mark_browser_activity
 from .briefs.public import briefs_enabled, public_briefs, recent_public_briefs
 from .context_processors import JS_UI_KEYS
 from .gift_reads import get_gift_reads_context
@@ -463,6 +464,7 @@ def healthz(request):
     return HttpResponse('ok', content_type='text/plain')
 
 
+@ensure_csrf_cookie
 @cache_page(3600)  # Cache static pages for 1 hour
 @vary_on_headers('Accept-Language')
 def about_view(request):
@@ -488,21 +490,25 @@ def about_view(request):
     })
 
 
+@ensure_csrf_cookie
 @cache_page(3600)
 def terms_view(request):
     return render(request, 'terms.html')
 
 
+@ensure_csrf_cookie
 @cache_page(3600)
 def privacy_view(request):
     return render(request, 'privacy.html')
 
 
+@ensure_csrf_cookie
 @cache_page(3600)
 def contact_view(request):
     return render(request, 'contact.html')
 
 
+@ensure_csrf_cookie
 @cache_page(3600)
 def copyright_view(request):
     return render(request, 'copyright.html')
@@ -544,6 +550,7 @@ def logout_view(request):
     return redirect('home')
 
 
+@ensure_csrf_cookie
 @cache_page(3600)  # Cache story share pages for 1 hour
 def story_share(request, story_id):
     """Display a story sharing page with proper OG/Twitter Card meta tags.
@@ -577,6 +584,7 @@ def story_share(request, story_id):
     })
 
 
+@ensure_csrf_cookie
 def branded_redirect(request, token):
     """Stateless branded redirect using signed tokens.
 
@@ -942,6 +950,7 @@ def different_angle(request, story_id):
     })
 
 
+@ensure_csrf_cookie
 def search_stories(request):
     """Search recent stories by keyword in title or excerpt.
     
@@ -981,6 +990,7 @@ def search_stories(request):
     })
 
 
+@ensure_csrf_cookie
 @cache_page(300)  # Cache feeds page for 5 minutes
 @vary_on_headers('Accept-Language')
 def feeds_view(request):
@@ -1278,13 +1288,51 @@ def track_product_click(request):
     return JsonResponse({'status': 'ok'})
 
 
+@never_cache
+@require_POST
+def visit_beacon(request):
+    """Confirm one recent matching browser page view; never create an event.
+
+    CSRF, exact path+UA matching, non-bot/unconfirmed filters, and the short
+    matching window keep this endpoint from being a generic event-confirmation
+    oracle. Middleware excludes this route from analytics; responses are never cached.
+    """
+    path = request.POST.get('path', '').strip()
+    if not path.startswith('/') or path.startswith('//') or len(path) > 500:
+        return JsonResponse({'error': 'Invalid path'}, status=400)
+
+    mark_browser_activity(request, 'beacon')
+    user_agent = request.META.get('HTTP_USER_AGENT', '')[:200]
+    confirmed = False
+    if user_agent:
+        now = timezone.now()
+        cutoff = now - timedelta(seconds=settings.ANALYTICS_BEACON_MATCH_SECONDS)
+        event_id = AnalyticsEvent.objects.filter(
+            event_type__in=BEACON_EVENT_TYPES,
+            path=path,
+            user_agent=user_agent,
+            is_bot=False,
+            js_confirmed=False,
+            timestamp__gte=cutoff,
+            timestamp__lte=now,
+        ).order_by('-timestamp', '-id').values_list('id', flat=True).first()
+        if event_id is not None:
+            confirmed = bool(AnalyticsEvent.objects.filter(
+                id=event_id,
+                is_bot=False,
+                js_confirmed=False,
+            ).update(js_confirmed=True))
+
+    return JsonResponse({'confirmed': confirmed})
+
+
 @user_passes_test(is_staff_or_superuser, login_url='/login/')
 def analytics_dashboard(request):
     """Analytics dashboard showing aggregated visitor data.
     
     No personal data displayed. Only aggregated counts and trends.
     """
-    from django.db.models import Count
+    from django.db.models import Count, Q
     from django.db import OperationalError, ProgrammingError
     
     # Check if AnalyticsEvent table exists
@@ -1319,8 +1367,13 @@ def analytics_dashboard(request):
         path__startswith='/analytics/'
     )
     
-    # Summary stats (human only, excluding bots)
-    human_qs = base_qs.filter(is_bot=False)
+    # Counted visits exclude bots and new, still-unconfirmed browser page loads.
+    # NULL is reserved for pre-beacon legacy rows and non-browser event types.
+    counted_nonbot = Q(js_confirmed=True) | Q(js_confirmed__isnull=True)
+    human_qs = base_qs.filter(is_bot=False).filter(counted_nonbot)
+    confirmation_qs = base_qs.filter(
+        is_bot=False, event_type__in=BEACON_EVENT_TYPES
+    )
     summary = {
         'today': human_qs.filter(timestamp__gte=today).count(),
         'yesterday': human_qs.filter(timestamp__gte=yesterday, timestamp__lt=today).count(),
@@ -1329,6 +1382,19 @@ def analytics_dashboard(request):
         'total': human_qs.count(),
     }
     
+    confirmation_stats = {}
+    for label, start in (('today', today), ('last_7', last_7_days)):
+        period_qs = confirmation_qs.filter(timestamp__gte=start)
+        confirmation_stats[f'{label}_confirmed'] = period_qs.filter(
+            js_confirmed=True
+        ).count()
+        confirmation_stats[f'{label}_unconfirmed'] = period_qs.filter(
+            js_confirmed=False
+        ).count()
+        confirmation_stats[f'{label}_legacy'] = period_qs.filter(
+            js_confirmed__isnull=True
+        ).count()
+
     # Bot detection stats
     bot_stats = {
         'today_bots': base_qs.filter(timestamp__gte=today, is_bot=True).count(),
@@ -1424,6 +1490,7 @@ def analytics_dashboard(request):
     
     context = {
         'summary': summary,
+        'confirmation_stats': confirmation_stats,
         'bot_stats': bot_stats,
         'top_pages': top_pages,
         'countries': countries,
@@ -1525,6 +1592,22 @@ def topic_detail(request, slug):
     return render(request, 'topic_detail.html', context)
 
 
+def _record_poll_analytics(request, poll, event_type):
+    """Store poll events with the same metadata/classification as middleware."""
+    path = f'/poll/{poll.id}/'
+    classification = classify_request(request, path=path, event_type=event_type)
+    country_code = classification['country_code']
+    return AnalyticsEvent.objects.create(
+        event_type=event_type,
+        path=path,
+        language=poll.language,
+        country_code=country_code[:5] if country_code else '',
+        user_agent=classification['user_agent'],
+        is_bot=classification['is_bot'],
+        js_confirmed=False if event_type in BEACON_EVENT_TYPES else None,
+    )
+
+
 def poll_detail(request, poll_id):
     """Public poll page — works even for expired polls."""
     from django.http import JsonResponse
@@ -1546,11 +1629,7 @@ def poll_detail(request, poll_id):
     
     # Track poll view analytics
     if request.method == 'GET' and not request.headers.get('X-Requested-With'):
-        AnalyticsEvent.objects.create(
-            event_type='poll_view',
-            path=f'/poll/{poll.id}/',
-            language=poll.language,
-        )
+        _record_poll_analytics(request, poll, 'poll_view')
     
     # Handle AJAX vote
     if request.method == 'POST' and request.headers.get('X-Requested-With') == 'XMLHttpRequest':
@@ -1570,11 +1649,7 @@ def poll_detail(request, poll_id):
             return JsonResponse({'error': 'Already voted'}, status=409)
         
         # Also track in AnalyticsEvent
-        AnalyticsEvent.objects.create(
-            event_type='poll_vote',
-            path=f'/poll/{poll.id}/',
-            language=poll.language,
-        )
+        _record_poll_analytics(request, poll, 'poll_vote')
         
         return JsonResponse({
             'success': True,
@@ -1631,6 +1706,7 @@ def polls_list(request):
     return render(request, 'polls_list.html', context)
 
 
+@ensure_csrf_cookie
 @cache_page(600)  # 10 minutes — archive rarely changes
 def polls_archive(request):
     """Archive page for closed polls (expired only, not rejected)."""
@@ -1862,11 +1938,7 @@ def poll_vote_api(request, poll_id):
     if not success:
         return JsonResponse({'error': 'Already voted'}, status=409)
     
-    AnalyticsEvent.objects.create(
-        event_type='poll_vote',
-        path=f'/poll/{poll.id}/',
-        language=poll.language,
-    )
+    _record_poll_analytics(request, poll, 'poll_vote')
     
     return JsonResponse({
         'success': True,
