@@ -76,6 +76,13 @@
             gap: 16px;
         }
 
+        @media (max-width: 640px) {
+            .header-top {
+                flex-wrap: wrap;
+                gap: 8px;
+            }
+        }
+
         .header-logo {
             display: flex;
             align-items: center;

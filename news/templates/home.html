@@ -3,6 +3,10 @@
 {% load cache %}
 {% load news_extras %}
 
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'news/css/brief.css' %}">
+{% endblock %}
+
 {% block extra_head %}
     <link rel="prefetch" href="/polls/">
     <link rel="prefetch" href="/about/?lang={{ language }}">
@@ -161,6 +165,26 @@
                 {% endfor %}
             </div>
         </div>
+    </section>
+    {% endif %}
+
+    {% if latest_briefs %}
+    <section class="latest-briefs" id="latest-briefs" aria-labelledby="latest-briefs-heading">
+        <div class="briefs-section-header">
+            <h2 id="latest-briefs-heading">{{ t.briefs_latest|default:"Latest briefs" }}</h2>
+            <a href="{% url 'briefs_index' %}?lang={{ language }}">{{ t.briefs_see_all|default:"See all briefs" }} &rarr;</a>
+        </div>
+        <ul class="brief-list latest-briefs-list">
+            {% for brief in latest_briefs %}
+            <li class="brief-list-item">
+                <h3 lang="{{ brief.language }}"><a class="brief-list-headline" href="{{ brief.get_absolute_url }}">{{ brief.headline }}</a></h3>
+                <p class="brief-excerpt" lang="{{ brief.language }}">{{ brief.summary|truncatechars:180 }}</p>
+                <div class="brief-item-meta">
+                    <time datetime="{{ brief.recency|date:'c' }}"><bdi>{{ brief.recency|date:"M j, Y" }}</bdi></time>
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
     </section>
     {% endif %}
 

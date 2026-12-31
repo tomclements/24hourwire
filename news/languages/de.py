@@ -500,6 +500,7 @@ UI_STRINGS = {
     'footer_x': 'auf X',
     'footer_community': 'Community',
     'footer_polls': 'Umfragen',
+    'briefs_nav': 'Kurzberichte',
     'poll_promo_cta': 'Jetzt abstimmen',
     'footer_legal': 'Rechtliches',
     'footer_terms_of_service': 'Nutzungsbedingungen',
