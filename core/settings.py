@@ -96,13 +96,35 @@ def _int_env(name, default):
         return default
 
 
-# Per-IP, per-worker fixed-window limit for non-static requests; <=0 disables.
+# Shared fixed-window limit for non-static requests; <=0 disables.
 THROTTLE_REQUESTS_PER_MINUTE = _int_env('THROTTLE_REQUESTS_PER_MINUTE', 30)
 
 # Recorded analytics requests per IP per fixed minute before flagging as a bot; 0 disables.
 ANALYTICS_BOT_PAGEVIEWS_PER_MINUTE = _int_env(
     'ANALYTICS_BOT_PAGEVIEWS_PER_MINUTE', 20
 )
+ANALYTICS_CACHE_ALIAS = 'analytics'
+ANALYTICS_DISTRIBUTED_WINDOW_SECONDS = _int_env(
+    'ANALYTICS_DISTRIBUTED_WINDOW_SECONDS', 300
+)
+ANALYTICS_DISTRIBUTED_MIN_EVENTS = _int_env(
+    'ANALYTICS_DISTRIBUTED_MIN_EVENTS', 100
+)
+ANALYTICS_DISTINCT_PATH_PERCENT = _int_env(
+    'ANALYTICS_DISTINCT_PATH_PERCENT', 80
+)
+ANALYTICS_DISTRIBUTED_MIN_COUNTRIES = _int_env(
+    'ANALYTICS_DISTRIBUTED_MIN_COUNTRIES', 5
+)
+ANALYTICS_DISTRIBUTED_MIN_IPS = _int_env(
+    'ANALYTICS_DISTRIBUTED_MIN_IPS', 25
+)
+ANALYTICS_NO_ASSET_MIN_EVENTS = _int_env('ANALYTICS_NO_ASSET_MIN_EVENTS', 12)
+ANALYTICS_NO_ASSET_MIN_PATHS = _int_env('ANALYTICS_NO_ASSET_MIN_PATHS', 10)
+ANALYTICS_RETRO_UNCONFIRMED_MIN_EVENTS = _int_env(
+    'ANALYTICS_RETRO_UNCONFIRMED_MIN_EVENTS', 50
+)
+ANALYTICS_BEACON_MATCH_SECONDS = _int_env('ANALYTICS_BEACON_MATCH_SECONDS', 300)
 
 ROOT_URLCONF = 'core.urls'
 
@@ -192,8 +214,8 @@ else:
 
 
 # Caching
-# Use LocMemCache for simple in-memory caching (no extra dependencies)
-# For production at scale, swap to Redis: django.core.cache.backends.redis.RedisCache
+# Rendered-page/fragment caching remains local. Security and analytics counters
+# use the database-backed alias so all gunicorn workers see the same state.
 CACHES = {
     'default': {
         'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
@@ -202,7 +224,12 @@ CACHES = {
         'OPTIONS': {
             'MAX_ENTRIES': 5000,  # Increased for fragment caching
         }
-    }
+    },
+    'analytics': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'django_cache',
+        'TIMEOUT': 300,
+    },
 }
 
 # View-specific cache timeouts (seconds)

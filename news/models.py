@@ -348,6 +348,8 @@ class AnalyticsEvent(models.Model):
     country_code = models.CharField(max_length=5, blank=True, db_index=True)
     user_agent = models.CharField(max_length=200, blank=True)
     is_bot = models.BooleanField(default=False, db_index=True)
+    # NULL: legacy row or beacon-not-applicable; False: awaiting JS; True: confirmed.
+    js_confirmed = models.BooleanField(default=None, null=True, blank=True)
     timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
     
     class Meta:

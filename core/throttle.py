@@ -1,8 +1,10 @@
+import hashlib
 import time
 
 from django.conf import settings
-from django.core.cache import cache
 from django.http import HttpResponse
+
+from core.cache_utils import increment_shared_counter
 
 
 def get_client_ip(request):
@@ -17,7 +19,7 @@ def get_client_ip(request):
 
 
 class PerIPThrottleMiddleware:
-    """Apply a light fixed-window request limit without database access."""
+    """Apply a light fixed-window limit shared by workers; fail open on cache errors."""
 
     SKIP_PATHS = (
         '/static/',
@@ -51,20 +53,16 @@ class PerIPThrottleMiddleware:
         if limit <= 0:
             return self.get_response(request)
 
-        ip = get_client_ip(request)
+        ip_hash = hashlib.sha256(
+            get_client_ip(request).encode('utf-8')
+        ).hexdigest()
 
         minute = int(time.time() // 60)
-        key = f'per-ip-throttle:{ip}:{minute}'
-        if cache.add(key, 1, timeout=60):
-            count = 1
-        else:
-            try:
-                count = cache.incr(key)
-            except ValueError:
-                cache.add(key, 1, timeout=60)
-                count = 1
+        count = increment_shared_counter(
+            f'per-ip-throttle:{ip_hash}:{minute}', timeout=60
+        )
 
-        if count > limit:
+        if count is not None and count > limit:
             response = HttpResponse(
                 'Too many requests', status=429, content_type='text/plain'
             )

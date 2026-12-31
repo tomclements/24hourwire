@@ -15,6 +15,7 @@ from django.contrib.auth import login, logout, authenticate
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib import messages
 from .models import Story, StoryCluster, StoryBriefLink, AnalyticsEvent, Topic, Poll, PollGenerationConfig
+from .analytics import BEACON_EVENT_TYPES, classify_request
 from .briefs.public import briefs_enabled, public_briefs
 from .context_processors import JS_UI_KEYS
 from .gift_reads import get_gift_reads_context
@@ -1429,6 +1430,22 @@ def topic_detail(request, slug):
     }
 
     return render(request, 'topic_detail.html', context)
+
+
+def _record_poll_analytics(request, poll, event_type):
+    """Store poll events with the same metadata/classification as middleware."""
+    path = f'/poll/{poll.id}/'
+    classification = classify_request(request, path=path, event_type=event_type)
+    country_code = classification['country_code']
+    return AnalyticsEvent.objects.create(
+        event_type=event_type,
+        path=path,
+        language=poll.language,
+        country_code=country_code[:5] if country_code else '',
+        user_agent=classification['user_agent'],
+        is_bot=classification['is_bot'],
+        js_confirmed=False if event_type in BEACON_EVENT_TYPES else None,
+    )
 
 
 def poll_detail(request, poll_id):
