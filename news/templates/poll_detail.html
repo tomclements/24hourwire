@@ -193,5 +193,6 @@
     <script type="application/json" id="poll-config">{"pollId": {{ poll.id }}, "question": "{{ poll.question|escapejs }}", "csrfToken": "{{ csrf_token }}"}</script>
     <script src="{% static 'news/js/poll-detail.js' %}"></script>
     <script src="{% static 'news/js/theme-toggle.js' %}"></script>
+    {% include "visit_beacon.html" %}
 </body>
 </html>

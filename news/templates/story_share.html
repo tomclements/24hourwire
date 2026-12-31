@@ -333,5 +333,6 @@
     
     <script type="application/json" id="share-config">{"url": "{{ story.url|escapejs }}", "title": "{{ story.title|escapejs }}"}</script>
     <script src="{% static 'news/js/story-share.js' %}"></script>
+    {% include "visit_beacon.html" %}
 </body>
 </html>

@@ -76,6 +76,8 @@ MIDDLEWARE = [
     'core.throttle.PerIPThrottleMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.middleware.gzip.GZipMiddleware',
+    # Analytics must see WhiteNoise-served static requests as browser activity.
+    'news.middleware.AnalyticsMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -85,7 +87,6 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'core.middleware.DetectLanguageMiddleware',
     'core.middleware.ContentSecurityPolicyMiddleware',
-    'news.middleware.AnalyticsMiddleware',
 ]
 
 def _int_env(name, default):

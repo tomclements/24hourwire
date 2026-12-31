@@ -1,19 +1,42 @@
+"""Report or flag non-bot page views with several retrospective rules.
+
+Rules and their visibility:
+- ua_minute_burst: persisted UA, minute, and >=70% distinct paths.
+- known_user_agent: persisted UA matched case-insensitively to BOT_PATTERNS.
+- tor_browser: persisted country T1 plus a browser-like UA.
+- distributed_ua: fixed five-minute UA windows with high volume, >=80% distinct
+  paths, and many countries. Historical rows have no IP, so the live distinct-IP
+  requirement cannot be applied here.
+- unconfirmed_ua: post-beacon fixed-window UA cohorts with many unconfirmed,
+  path-distinct events and zero confirmed events. Legacy NULL rows are ignored,
+  as are rows inside the beacon grace window. It approximates missing browser
+  activity by UA cohort; static requests and individual clients are not stored.
+
+Per-rule counts can overlap. The total and --apply use distinct event IDs. The
+command is dry-run unless --apply is explicitly supplied.
+"""
+
 from datetime import datetime, time, timedelta
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.db.models.functions import TruncMinute
 from django.utils import timezone
 
+from news.analytics import BOT_PATTERNS, is_browser_user_agent
 from news.models import AnalyticsEvent
 
 
 class Command(BaseCommand):
-    help = (
-        "Flag retrospective scraper bursts by user agent and minute. A qualifying "
-        "bucket has at least --min-per-minute page views and distinct paths for at "
-        "least 70% of its events; adjacent buckets in the same run are included. "
-        "Dry-run by default; use --apply to update rows."
+    help = __doc__
+
+    RULE_NAMES = (
+        'ua_minute_burst',
+        'known_user_agent',
+        'tor_browser',
+        'distributed_ua',
+        'unconfirmed_ua',
     )
 
     def add_arguments(self, parser):
@@ -53,14 +76,50 @@ class Command(BaseCommand):
         end = timezone.make_aware(
             datetime.combine(until + timedelta(days=1), time.min), current_tz
         )
+        base_qs = AnalyticsEvent.objects.filter(
+            event_type='page_view',
+            is_bot=False,
+            timestamp__gte=start,
+            timestamp__lt=end,
+        )
+        initial_nonbot_count = base_qs.count()
+        rule_ids = {name: set() for name in self.RULE_NAMES}
+
+        burst_count = self._collect_minute_bursts(
+            base_qs, min_per_minute, rule_ids['ua_minute_burst']
+        )
+        self._collect_known_user_agents(base_qs, rule_ids['known_user_agent'])
+        self._collect_tor_browsers(base_qs, rule_ids['tor_browser'])
+        self._collect_distributed_windows(base_qs, rule_ids['distributed_ua'])
+        self._collect_unconfirmed_windows(base_qs, rule_ids['unconfirmed_ua'])
+
+        all_ids = set()
+        for name in self.RULE_NAMES:
+            self.stdout.write(f'Rule {name}: {len(rule_ids[name])} event(s)')
+            all_ids.update(rule_ids[name])
+
+        remaining_count = initial_nonbot_count - len(all_ids)
+        self.stdout.write(f'Total distinct events: {len(all_ids)}')
+        self.stdout.write(
+            'Page-view events that would remain is_bot=False in window: '
+            f'{remaining_count}'
+        )
+
+        if options['apply']:
+            updated_count = self._apply(all_ids)
+            self.stdout.write(self.style.SUCCESS(
+                f'Flagged {updated_count} page-view event(s) in '
+                f'{burst_count} burst(s).'
+            ))
+        else:
+            self.stdout.write(self.style.SUCCESS(
+                f'Dry run: WOULD flag {len(all_ids)} page-view event(s) in '
+                f'{burst_count} burst(s). No rows changed.'
+            ))
+
+    def _collect_minute_bursts(self, base_qs, min_per_minute, destination):
         buckets = (
-            AnalyticsEvent.objects.filter(
-                event_type='page_view',
-                is_bot=False,
-                timestamp__gte=start,
-                timestamp__lt=end,
-            )
-            .annotate(minute=TruncMinute('timestamp'))
+            base_qs.annotate(minute=TruncMinute('timestamp'))
             .values('user_agent', 'minute')
             .annotate(
                 event_count=Count('id'),
@@ -71,37 +130,133 @@ class Command(BaseCommand):
         )
 
         burst_count = 0
-        candidate_count = 0
-        updated_count = 0
         for user_agent, run_start, run_end, event_count in self._bursts(
             buckets, min_per_minute
         ):
             burst_count += 1
-            candidate_count += event_count
             display_agent = user_agent or '(empty user agent)'
             self.stdout.write(
                 f'{display_agent} | {run_start:%Y-%m-%d %H:%M} to '
                 f'{run_end:%Y-%m-%d %H:%M} | {event_count} events'
             )
-            if options['apply']:
-                updated_count += AnalyticsEvent.objects.filter(
-                    event_type='page_view',
-                    is_bot=False,
-                    user_agent=user_agent,
-                    timestamp__gte=run_start,
-                    timestamp__lt=run_end + timedelta(minutes=1),
-                ).update(is_bot=True)
+            ids = base_qs.filter(
+                user_agent=user_agent,
+                timestamp__gte=run_start,
+                timestamp__lt=run_end + timedelta(minutes=1),
+            ).values_list('id', flat=True)
+            destination.update(ids.iterator(chunk_size=1000))
+        return burst_count
 
-        if options['apply']:
-            self.stdout.write(self.style.SUCCESS(
-                f'Flagged {updated_count} page-view event(s) in '
-                f'{burst_count} burst(s).'
-            ))
-        else:
-            self.stdout.write(self.style.SUCCESS(
-                f'Dry run: WOULD flag {candidate_count} page-view event(s) in '
-                f'{burst_count} burst(s). No rows changed.'
-            ))
+    @staticmethod
+    def _collect_known_user_agents(base_qs, destination):
+        user_agent_q = Q()
+        for pattern in BOT_PATTERNS:
+            user_agent_q |= Q(user_agent__icontains=pattern)
+        ids = base_qs.filter(user_agent_q).values_list('id', flat=True)
+        destination.update(ids.iterator(chunk_size=1000))
+
+    @staticmethod
+    def _collect_tor_browsers(base_qs, destination):
+        rows = base_qs.filter(country_code__iexact='T1').values_list(
+            'id', 'user_agent'
+        )
+        destination.update(
+            event_id for event_id, user_agent in rows.iterator(chunk_size=1000)
+            if is_browser_user_agent(user_agent)
+        )
+
+    def _collect_distributed_windows(self, base_qs, destination):
+        min_events = settings.ANALYTICS_DISTRIBUTED_MIN_EVENTS
+        window_seconds = settings.ANALYTICS_DISTRIBUTED_WINDOW_SECONDS
+        if min_events <= 0 or window_seconds <= 0:
+            return
+        rows = self._window_rows(base_qs)
+        for window in self._ua_windows(rows, window_seconds):
+            event_count = len(window['ids'])
+            if (
+                event_count >= min_events
+                and len(window['paths']) * 100 >= (
+                    event_count * settings.ANALYTICS_DISTINCT_PATH_PERCENT
+                )
+                and len(window['countries']) >= (
+                    settings.ANALYTICS_DISTRIBUTED_MIN_COUNTRIES
+                )
+            ):
+                destination.update(window['ids'])
+
+    def _collect_unconfirmed_windows(self, base_qs, destination):
+        min_events = settings.ANALYTICS_RETRO_UNCONFIRMED_MIN_EVENTS
+        window_seconds = settings.ANALYTICS_DISTRIBUTED_WINDOW_SECONDS
+        if min_events <= 0 or window_seconds <= 0:
+            return
+        grace_cutoff = timezone.now() - timedelta(
+            seconds=settings.ANALYTICS_BEACON_MATCH_SECONDS
+        )
+        rows = self._window_rows(base_qs.filter(
+            js_confirmed__isnull=False,
+            timestamp__lt=grace_cutoff,
+        ))
+        for window in self._ua_windows(rows, window_seconds):
+            event_count = len(window['unconfirmed_ids'])
+            if (
+                event_count >= min_events
+                and window['confirmed_count'] == 0
+                and len(window['unconfirmed_paths']) * 100 >= (
+                    event_count * settings.ANALYTICS_DISTINCT_PATH_PERCENT
+                )
+            ):
+                destination.update(window['unconfirmed_ids'])
+
+    @staticmethod
+    def _window_rows(queryset):
+        return queryset.values(
+            'id', 'user_agent', 'path', 'country_code', 'timestamp', 'js_confirmed'
+        ).order_by('user_agent', 'timestamp').iterator(chunk_size=1000)
+
+    @staticmethod
+    def _ua_windows(rows, window_seconds):
+        """Stream one fixed UA/time window at a time from ordered rows."""
+        current_key = None
+        window = None
+        for row in rows:
+            bucket = int(row['timestamp'].timestamp() // window_seconds)
+            key = (row['user_agent'], bucket)
+            if key != current_key:
+                if window is not None:
+                    yield window
+                current_key = key
+                window = {
+                    'ids': [],
+                    'paths': set(),
+                    'countries': set(),
+                    'confirmed_count': 0,
+                    'unconfirmed_ids': [],
+                    'unconfirmed_paths': set(),
+                }
+            window['ids'].append(row['id'])
+            window['paths'].add(row['path'])
+            if row['country_code']:
+                window['countries'].add(row['country_code'].upper())
+            if row['js_confirmed'] is True:
+                window['confirmed_count'] += 1
+            elif row['js_confirmed'] is False:
+                window['unconfirmed_ids'].append(row['id'])
+                window['unconfirmed_paths'].add(row['path'])
+        if window is not None:
+            yield window
+
+    @staticmethod
+    def _apply(event_ids):
+        updated_count = 0
+        ordered_ids = sorted(event_ids)
+        for offset in range(0, len(ordered_ids), 500):
+            batch = ordered_ids[offset:offset + 500]
+            updated_count += AnalyticsEvent.objects.filter(
+                id__in=batch,
+                event_type='page_view',
+                is_bot=False,
+            ).update(is_bot=True)
+        return updated_count
 
     @staticmethod
     def _parse_date(value, option_name, default):

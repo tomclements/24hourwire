@@ -175,5 +175,6 @@
     <script id="ui-config" type="application/json">{{ ui_json }}</script>
     <script src="{% static 'news/js/app.js' %}" defer></script>
     {% block extra_js %}{% endblock %}
+    {% include "visit_beacon.html" %}
 </body>
 </html>

@@ -113,6 +113,7 @@
     </style>
 </head>
 <body>
+    {% csrf_token %}
     <button class="theme-toggle" data-action="theme-toggle" title="Toggle dark mode">🌓</button>
     
     <div class="container">
@@ -176,5 +177,6 @@
     </div>
     
     <script src="{% static 'news/js/theme-toggle.js' %}"></script>
+    {% include "visit_beacon.html" %}
 </body>
 </html>
