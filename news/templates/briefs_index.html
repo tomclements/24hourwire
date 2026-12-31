@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% load static %}
+{% load news_extras %}
+
+{% block title %}{{ t.briefs_index_title|default:"Story Briefs | 24HourWire" }}{% endblock %}
+{% block description %}{{ t.briefs_index_description|default:"Read concise, source-linked news briefs from 24HourWire." }}{% endblock %}
+
+{% block head_meta %}
+    <meta name="robots" content="index, follow">
+    <meta property="og:title" content="{{ t.briefs_index_title|default:'Story Briefs | 24HourWire' }}">
+    <meta property="og:description" content="{{ t.briefs_index_description|default:'Read concise, source-linked news briefs from 24HourWire.' }}">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="{{ canonical_url }}">
+    <meta property="og:site_name" content="24HourWire">
+    <link rel="canonical" href="{{ canonical_url }}">
+{% endblock %}
+
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'news/css/brief.css' %}">
+{% endblock %}
+
+{% block content %}
+<section class="briefs-index" aria-labelledby="briefs-index-heading">
+    <header class="briefs-index-header">
+        <p class="brief-kicker">24HourWire</p>
+        <h1 id="briefs-index-heading">{{ t.briefs_index_heading|default:"Story briefs" }}</h1>
+        <p>{{ t.briefs_index_description|default:"Read concise, source-linked news briefs from 24HourWire." }}</p>
+    </header>
+
+    {% if page_obj.object_list %}
+    <ol class="brief-list briefs-index-list">
+        {% for brief in page_obj %}
+        <li class="brief-list-item">
+            <h2 lang="{{ brief.language }}"><a class="brief-list-headline" href="{{ brief.get_absolute_url }}">{{ brief.headline }}</a></h2>
+            <p class="brief-excerpt" lang="{{ brief.language }}">{{ brief.summary|truncatechars:280 }}</p>
+            <div class="brief-item-meta">
+                <time datetime="{{ brief.recency|date:'c' }}"><bdi>{{ brief.recency|date:"M j, Y" }}</bdi></time>
+                <span><bdi>{{ brief.source_count|source_count_label:language }}</bdi></span>
+            </div>
+        </li>
+        {% endfor %}
+    </ol>
+    {% else %}
+    <p class="brief-empty">{{ t.briefs_empty|default:"No briefs are available yet." }}</p>
+    {% endif %}
+
+    {% if page_obj.has_other_pages %}
+    <nav class="brief-pagination" aria-label="{{ t.briefs_pagination|default:'Brief pages' }}">
+        {% if page_obj.has_previous %}
+        <a href="{{ pagination_base }}{{ page_obj.previous_page_number }}">&larr; {{ t.briefs_previous|default:"Previous" }}</a>
+        {% endif %}
+        <span>{% format_string t.briefs_page_status|default:"Page {current} of {total}" current=page_obj.number total=page_obj.paginator.num_pages %}</span>
+        {% if page_obj.has_next %}
+        <a href="{{ pagination_base }}{{ page_obj.next_page_number }}">{{ t.briefs_next|default:"Next" }} &rarr;</a>
+        {% endif %}
+    </nav>
+    {% endif %}
+</section>
+{% endblock %}

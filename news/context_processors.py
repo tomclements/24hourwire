@@ -8,6 +8,7 @@ defaults.
 
 import json
 
+from news.briefs.public import briefs_enabled
 from news.languages import DEFAULT_SOURCES, LANGUAGE_NAMES, SOURCES, SUPPORTED_LANGUAGES, UI_STRINGS
 
 # UI strings that the client-side JavaScript needs (share overlay, modals).
@@ -42,6 +43,7 @@ def site_globals(request):
     ui_json = json.dumps({key: strings.get(key, '') for key in JS_UI_KEYS})
 
     return {
+        'briefs_enabled': briefs_enabled(),
         'language': language,
         'language_names': LANGUAGE_NAMES,
         'selected_sources': DEFAULT_SOURCES.get(language, DEFAULT_SOURCES['en']),

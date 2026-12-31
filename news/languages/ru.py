@@ -426,6 +426,7 @@ UI_STRINGS = {
     'footer_x': 'в X',
     'footer_community': 'Сообщество',
     'footer_polls': 'Опросы',
+    'briefs_nav': 'Сводки',
     'poll_promo_cta': 'Голосовать',
     'footer_legal': 'Правовая информация',
     'footer_terms_of_service': 'Условия использования',

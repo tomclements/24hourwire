@@ -419,6 +419,7 @@ UI_STRINGS = {
     'footer_x': 'Xで',
     'footer_community': 'コミュニティ',
     'footer_polls': 'アンケート',
+    'briefs_nav': '要約',
     'poll_promo_cta': '投票する',
     'footer_legal': '法的情報',
     'footer_terms_of_service': '利用規約',
