@@ -1,11 +1,15 @@
 import json
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.shortcuts import render, redirect
 from django.core import signing
+from django.core.paginator import Paginator
 from django.http import Http404, HttpResponse, JsonResponse
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.safestring import mark_safe
 from django.views.decorators.cache import cache_page, never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.vary import vary_on_headers
@@ -16,7 +20,7 @@ from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib import messages
 from .models import Story, StoryCluster, StoryBriefLink, AnalyticsEvent, Topic, Poll, PollGenerationConfig
 from .analytics import BEACON_EVENT_TYPES, classify_request, mark_browser_activity
-from .briefs.public import briefs_enabled, public_briefs
+from .briefs.public import briefs_enabled, public_briefs, recent_public_briefs
 from .context_processors import JS_UI_KEYS
 from .gift_reads import get_gift_reads_context
 from .sources_config import (
@@ -371,6 +375,7 @@ def _home_impl(request):
         'active_poll': active_poll,
         'promo_poll': promo_poll,
         'most_covered': most_covered_stories[:8],  # Top 8 for dedicated homepage section
+        'latest_briefs': list(recent_public_briefs().filter(language=language)[:3]),
         'gift_reads': get_gift_reads_context() if language == 'en' else None,
         'source_choices': source_choices,
         'selected_count': selected_count,
@@ -638,6 +643,50 @@ def branded_redirect(request, token):
     })
 
 
+BRIEFS_PAGE_SIZE = 20
+
+
+def briefs_index(request):
+    """List public briefs for the selected UI language, newest first."""
+    if not briefs_enabled():
+        raise Http404("Briefs not found")
+
+    language = _resolve_ui_language(request)
+    briefs = recent_public_briefs().filter(language=language)
+    language_fallback = False
+    if language != 'en' and not briefs.exists():
+        briefs = recent_public_briefs().filter(language='en')
+        language_fallback = True
+
+    page_obj = Paginator(briefs, BRIEFS_PAGE_SIZE).get_page(request.GET.get('page'))
+    canonical_params = {}
+    if language != 'en' and not language_fallback:
+        canonical_params['lang'] = language
+    if page_obj.number > 1:
+        canonical_params['page'] = page_obj.number
+    canonical_url = f'https://24hourwire.news{reverse("briefs_index")}'
+    if canonical_params:
+        canonical_url = f'{canonical_url}?{urlencode(canonical_params)}'
+
+    index_path = reverse('briefs_index')
+    if language == 'en':
+        pagination_base = f'{index_path}?page='
+    else:
+        pagination_base = f'{index_path}?lang={language}&page='
+
+    response = render(request, 'briefs_index.html', {
+        'page_obj': page_obj,
+        'language': language,
+        'briefs_language': 'en' if language_fallback else language,
+        'language_fallback': language_fallback,
+        'canonical_url': canonical_url,
+        'pagination_base': pagination_base,
+        't': UI_STRINGS.get(language, UI_STRINGS['en']),
+    })
+    response['Cache-Control'] = 'private, no-cache'
+    return response
+
+
 def brief_detail(request, brief_id, slug):
     """Render a persisted public brief; unpublished content stays unavailable."""
     brief = public_briefs().filter(pk=brief_id).first()
@@ -653,8 +702,46 @@ def brief_detail(request, brief_id, slug):
         for item in (brief.sources or [])
         if isinstance(item, dict) and item.get('source')
     ))
+
+    canonical_url = f'https://24hourwire.news{brief.get_absolute_url()}'
+    json_ld = {
+        '@context': 'https://schema.org',
+        '@type': 'NewsArticle',
+        'headline': brief.headline,
+        'description': brief.summary,
+        'datePublished': (brief.generated_at or brief.first_seen or brief.updated_at).isoformat(),
+        'dateModified': brief.updated_at.isoformat(),
+        'mainEntityOfPage': {'@type': 'WebPage', '@id': canonical_url},
+        'url': canonical_url,
+        'inLanguage': language,
+        'publisher': {
+            '@type': 'Organization',
+            'name': '24HourWire',
+            'logo': {
+                '@type': 'ImageObject',
+                'url': 'https://24hourwire.news/static/news/images/logo.jpg',
+            },
+        },
+        'author': {'@type': 'Organization', 'name': '24HourWire'},
+    }
+    # Escape HTML-significant characters before marking serialized JSON as safe.
+    brief_json_ld = mark_safe(
+        json.dumps(json_ld)
+        .replace('<', '\\u003c')
+        .replace('>', '\\u003e')
+        .replace('&', '\\u0026')
+    )
+
+    related_qs = recent_public_briefs().filter(language=language).exclude(pk=brief.pk)
+    related_briefs = list(related_qs.filter(category=brief.category)[:4])
+    if len(related_briefs) < 4:
+        selected_ids = [related.pk for related in related_briefs]
+        related_briefs.extend(related_qs.exclude(pk__in=selected_ids)[:4 - len(related_briefs)])
+
     response = render(request, 'brief_detail.html', {
         'brief': brief,
+        'brief_json_ld': brief_json_ld,
+        'related_briefs': related_briefs,
         'language': language,
         'language_names': LANGUAGE_NAMES,
         'selected_sources': source_names,
@@ -680,7 +767,14 @@ def sitemap(request):
         {'loc': 'https://24hourwire.news/terms/', 'priority': '0.3', 'changefreq': 'monthly'},
         {'loc': 'https://24hourwire.news/privacy/', 'priority': '0.3', 'changefreq': 'monthly'},
     ]
-    
+
+    if briefs_enabled():
+        urls.append({
+            'loc': 'https://24hourwire.news/briefs/',
+            'priority': '0.8',
+            'changefreq': 'hourly',
+        })
+
     # Add active topic hub pages (indexable evergreen content)
     for topic in Topic.objects.filter(is_active=True):
         urls.append({

@@ -27,6 +27,7 @@
     <meta name="twitter:image:alt" content="24HourWire - {{ brief.headline }}">
 
     <link rel="canonical" href="https://24hourwire.news{{ brief.get_absolute_url }}">
+    <script type="application/ld+json">{{ brief_json_ld }}</script>
 {% endblock %}
 
 {% block extra_css %}
@@ -37,6 +38,8 @@
 <article class="brief-detail" itemscope itemtype="https://schema.org/NewsArticle">
     <nav class="brief-breadcrumb" aria-label="{% if language == 'es' %}Miga de pan{% else %}Breadcrumb{% endif %}">
         <a href="/?lang={{ language }}">{{ t.brief_back_home|default:"Back to latest news" }}</a>
+        <span aria-hidden="true">/</span>
+        <a href="{% url 'briefs_index' %}?lang={{ language }}">{{ t.briefs_nav|default:"Briefs" }}</a>
     </nav>
 
     <header class="brief-header">
@@ -79,6 +82,22 @@
                 <div class="brief-source-meta">
                     <span>{{ source.source }}</span>
                     {% if source.bias_label %}<span>{{ source.bias_label|bias_label:language }}</span>{% endif %}
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    {% if related_briefs %}
+    <section class="brief-section related-briefs" aria-labelledby="related-briefs-heading">
+        <h2 id="related-briefs-heading">{{ t.briefs_related|default:"Related briefs" }}</h2>
+        <ul class="brief-list">
+            {% for related in related_briefs %}
+            <li class="brief-list-item">
+                <h3 lang="{{ related.language }}"><a class="brief-list-headline" href="{{ related.get_absolute_url }}">{{ related.headline }}</a></h3>
+                <div class="brief-item-meta">
+                    <time datetime="{{ related.recency|date:'c' }}"><bdi>{{ related.recency|date:"M j, Y" }}</bdi></time>
                 </div>
             </li>
             {% endfor %}

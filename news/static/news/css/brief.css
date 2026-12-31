@@ -140,6 +140,148 @@
     overflow-wrap: anywhere;
 }
 
+.briefs-index {
+    width: 100%;
+    max-width: 900px;
+    margin: 0 auto;
+}
+
+.briefs-index *,
+.latest-briefs * {
+    min-width: 0;
+}
+
+.briefs-index-header {
+    margin-bottom: 24px;
+}
+
+.briefs-index-header h1 {
+    margin-bottom: 8px;
+    color: var(--primary);
+    font-size: clamp(1.75rem, 5vw, 2.25rem);
+    line-height: 1.2;
+}
+
+.briefs-index-header > p:last-child {
+    color: var(--text-secondary);
+}
+
+.briefs-section-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-bottom: 16px;
+}
+
+.briefs-section-header h2 {
+    color: var(--primary);
+    font-size: 1.25rem;
+}
+
+.briefs-section-header a,
+.brief-pagination a {
+    color: var(--accent);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.briefs-section-header a:hover,
+.brief-pagination a:hover {
+    text-decoration: underline;
+}
+
+.brief-list {
+    display: grid;
+    gap: 12px;
+    list-style: none;
+}
+
+.brief-list-item {
+    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-secondary);
+    overflow-wrap: anywhere;
+}
+
+.brief-list-item h2,
+.brief-list-item h3 {
+    font-size: 1.05rem;
+    line-height: 1.4;
+}
+
+.brief-list-headline {
+    color: var(--primary);
+    text-decoration: none;
+}
+
+.brief-list-headline:hover {
+    color: var(--accent);
+    text-decoration: underline;
+}
+
+.brief-excerpt {
+    margin-top: 8px;
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+    line-height: 1.6;
+}
+
+.brief-item-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin-top: 10px;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.latest-briefs {
+    margin-bottom: 32px;
+}
+
+.latest-briefs-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.latest-briefs .brief-excerpt {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.related-briefs .brief-list-item {
+    padding: 12px 16px;
+}
+
+.brief-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 12px 24px;
+    margin-top: 28px;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+}
+
+.brief-empty {
+    padding: 32px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    text-align: center;
+}
+
+@media (max-width: 768px) {
+    .latest-briefs-list {
+        grid-template-columns: 1fr;
+    }
+}
+
 @media (max-width: 480px) {
     .brief-header {
         padding: 20px;

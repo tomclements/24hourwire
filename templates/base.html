@@ -77,6 +77,7 @@
                 </a>
 
                 <div class="header-actions">
+                    {% if briefs_enabled %}<a class="header-briefs-link" href="{% url 'briefs_index' %}?lang={{ language }}">{{ t.briefs_nav|default:"Briefs" }}</a>{% endif %}
                     <div class="search-container">
                         <span class="search-icon">
                             <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
@@ -129,6 +130,7 @@
 
             <div class="footer-section">
                 <h4>{{ t.footer_community }}</h4>
+                {% if briefs_enabled %}<p><a class="footer-briefs-link" href="{% url 'briefs_index' %}?lang={{ language }}">{{ t.briefs_nav|default:"Briefs" }}</a></p>{% endif %}
                 <p><a href="/polls/?lang={{ language }}">{{ t.footer_polls }}</a></p>
             </div>
 

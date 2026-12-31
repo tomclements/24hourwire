@@ -403,6 +403,7 @@ UI_STRINGS = {
     'footer_x': 'X पर',
     'footer_community': 'समुदाय',
     'footer_polls': 'पोल',
+    'briefs_nav': 'सारांश',
     'poll_promo_cta': 'अभी वोट करें',
     'footer_legal': 'कानूनी',
     'footer_terms_of_service': 'सेवा की शर्तें',
