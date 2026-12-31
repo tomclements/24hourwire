@@ -230,6 +230,11 @@ CACHES = {
         'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
         'LOCATION': 'django_cache',
         'TIMEOUT': 300,
+        # Default is 300 entries; rotating-IP scrapers create many short-lived
+        # per-IP keys, and culling would drop live counters and flags.
+        'OPTIONS': {
+            'MAX_ENTRIES': 20000,
+        },
     },
 }
 
